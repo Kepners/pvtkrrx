@@ -11,6 +11,7 @@ const { loadSecureJsonFile, saveSecureJsonFile } = require('../src/utils/secureJ
 const { ensureServerAdminToken } = require('../src/utils/serverAdminToken')
 const { discoverProwlarrConfig, discoverQbitConfig, ensureProwlarrQbitDownloadClient } = require('../src/utils/provision')
 const { installSystemdService } = require('./install-systemd-service')
+const noRoot = require('./installer-noroot')
 
 const SELFHOST_BOOTSTRAP_ACTIVE_ENV = 'PVTKRRX_SELFHOST_BOOTSTRAP_ACTIVE'
 
@@ -88,6 +89,7 @@ function resolveSelfHostHttpsMode(existingHttpsMode, existingPublicBaseUrl) {
   const canReusePublicBaseUrl = Boolean(publicBaseUrl) && !isTryCloudflareUrl(publicBaseUrl)
 
   if (mode === 'skip') return 'skip'
+  if (mode === 'proxy') return 'proxy'
   if (mode === 'freedns') return 'freedns'
   if (mode === 'domain') return canReusePublicBaseUrl ? 'domain' : 'freedns'
   if (isTryCloudflareUrl(publicBaseUrl)) return 'freedns'
@@ -106,8 +108,43 @@ function normalizeSelfHostHttpsMode(input) {
   if (['freedns', 'free-dns', 'afraid', 'afraid.org'].includes(text)) return 'freedns'
   if (['cloudflare', 'cloudflare-tunnel', 'tunnel', 'cf'].includes(text)) return 'freedns'
   if (['domain', 'custom-domain', 'own-domain', 'custom', 'https-domain'].includes(text)) return 'domain'
+  if (['proxy', 'reverse-proxy', 'existing-proxy', 'nginx', 'feral'].includes(text)) return 'proxy'
   if (['skip', 'later', 'manual', 'none', 'off'].includes(text)) return 'skip'
   return ''
+}
+
+// 'proxy' = a reverse proxy that already exists on this box (Feral's per-user
+// nginx, or one the user runs). Setup records the public URL but installs no
+// Caddy and needs no root. Unlike 'domain', the URL may carry a path prefix.
+function httpsModeHasPublicUrl(mode) {
+  return mode === 'domain' || mode === 'freedns' || mode === 'proxy'
+}
+
+function httpsModeInstallsCaddy(mode) {
+  return mode === 'domain' || mode === 'freedns'
+}
+
+// Without root there is no Caddy, so domain/freedns collapse to 'proxy'.
+function resolveHttpsModeForPrivilege(mode, rootAllowed) {
+  if (rootAllowed) return mode
+  return httpsModeInstallsCaddy(mode) ? 'proxy' : mode
+}
+
+function normalizeBaseWithPath(input) {
+  try {
+    const parsed = parseHttpUrl(input, { allowEmpty: true, allowLoopbackHttp: true })
+    if (!parsed) return ''
+    return normalizeBaseUrl(`${parsed.origin}${parsed.pathname}`)
+  } catch (_) {
+    return ''
+  }
+}
+
+function basePathFromUrl(input) {
+  const base = normalizeBaseWithPath(input)
+  if (!base) return ''
+  const pathname = new URL(base).pathname.replace(/\/+$/, '')
+  return pathname === '/' ? '' : pathname
 }
 
 function describeSelfHostHttpsMode(mode) {
@@ -116,6 +153,8 @@ function describeSelfHostHttpsMode(mode) {
       return 'FreeDNS + local Caddy'
     case 'domain':
       return 'custom domain + local Caddy'
+    case 'proxy':
+      return 'existing reverse proxy (no Caddy, no root)'
     case 'skip':
       return 'skip for now'
     default:
@@ -340,14 +379,28 @@ function resolveCommandPath(command) {
     .find(Boolean) || ''
 }
 
+// Once setup knows this account has no root (Feral and other shared
+// seedboxes), every root-only step must refuse instead of calling sudo.
+const rootAccess = {
+  allowed: true,
+  execFileSync: (...args) => execFileSync(...args)
+}
+
+function setRootAccessAllowed(allowed) {
+  rootAccess.allowed = allowed !== false
+}
+
 function runAsRoot(command, args, options = {}) {
+  if (!rootAccess.allowed) {
+    throw new Error(`Skipped ${command}: this account has no root access, so setup will not try sudo.`)
+  }
   const execOptions = {
     stdio: options.stdio || 'inherit',
     cwd: options.cwd || process.cwd()
   }
 
   if (typeof process.getuid === 'function' && process.getuid() === 0) {
-    execFileSync(command, args, execOptions)
+    rootAccess.execFileSync(command, args, execOptions)
     return
   }
 
@@ -355,7 +408,7 @@ function runAsRoot(command, args, options = {}) {
     throw new Error(`Root access is required to run ${command}. Re-run this command with sudo.`)
   }
 
-  execFileSync('sudo', [command, ...args], execOptions)
+  rootAccess.execFileSync('sudo', [command, ...args], execOptions)
 }
 
 function normalizeArchForCaddy() {
@@ -788,14 +841,18 @@ function resolveExistingSelfHostPassword(runtimeDir, env = process.env) {
   return String(state?.token || '').trim()
 }
 
-function deriveDisplayOrigin(publicBaseUrl, port) {
-  const publicOrigin = normalizeOrigin(publicBaseUrl)
-  if (publicOrigin) return publicOrigin
+function deriveDisplayOrigin(publicBaseUrl, port, httpsMode = '') {
+  // Behind an existing proxy the public URL can carry a prefix (/pvtkrrx on
+  // Feral); every printed link must keep it.
+  const publicBase = httpsMode === 'proxy'
+    ? normalizeBaseWithPath(publicBaseUrl)
+    : normalizeOrigin(publicBaseUrl)
+  if (publicBase) return publicBase
   return `http://localhost:${port}`
 }
 
 function buildServerAdminBootstrapUrl(displayOrigin, token) {
-  const origin = normalizeOrigin(displayOrigin)
+  const origin = normalizeBaseWithPath(displayOrigin)
   const adminToken = String(token || '').trim()
   if (!origin || !adminToken) return ''
   return `${origin}/configure#serverPassword=${encodeURIComponent(adminToken)}&serverAdminToken=${encodeURIComponent(adminToken)}`
@@ -829,6 +886,9 @@ function describePlaybackOrigin(displayOrigin, publicBaseUrl, playbackBaseUrl) {
 }
 
 function resolveInstallPlaybackBaseUrl(existingPlaybackBaseUrl, publicBaseUrl, selfHostHttpsMode) {
+  if (selfHostHttpsMode === 'proxy') {
+    return normalizeBaseWithPath(existingPlaybackBaseUrl) || normalizeBaseWithPath(publicBaseUrl)
+  }
   const playbackOrigin = normalizeOrigin(existingPlaybackBaseUrl)
   if (playbackOrigin) return playbackOrigin
 
@@ -838,6 +898,175 @@ function resolveInstallPlaybackBaseUrl(existingPlaybackBaseUrl, publicBaseUrl, s
   }
 
   return ''
+}
+
+// What this box allows. Pure, so the smoke test can prove no root step is
+// planned when there is no root.
+function resolveInstallerPlan(options = {}) {
+  const isLinux = (options.platform || process.platform) === 'linux'
+  const feral = Boolean(options.feral)
+  const rootAllowed = isLinux && noRoot.resolveRootAllowed(options.privilege, {
+    feral,
+    userSaysSudoWorks: options.userSaysSudoWorks
+  })
+  const userMode = isLinux && !rootAllowed
+  return {
+    rootAllowed,
+    userMode,
+    bootstrap: Boolean(options.providersMissing) && rootAllowed,
+    systemd: rootAllowed,
+    caddy: rootAllowed,
+    keepalive: userMode,
+    feralNginx: userMode && feral
+  }
+}
+
+// Env keys for running behind an existing (prefix-stripping) proxy.
+function buildProxyEnvUpdates(httpsMode, publicBaseUrl, existingEnv = {}) {
+  if (httpsMode === 'proxy') {
+    return {
+      PVTKRRX_BASE_PATH: basePathFromUrl(publicBaseUrl),
+      PVTKRRX_TRUST_PROXY: 'true'
+    }
+  }
+  // Leaving proxy mode: clear a stale prefix rather than keep serving under it.
+  return Object.prototype.hasOwnProperty.call(existingEnv, 'PVTKRRX_BASE_PATH')
+    ? { PVTKRRX_BASE_PATH: '' }
+    : {}
+}
+
+function ensureOriginListed(originList, publicBaseUrl) {
+  const origin = normalizeOrigin(publicBaseUrl)
+  if (!origin) return originList
+  const items = String(originList || '').split(',').map((part) => part.trim()).filter(Boolean)
+  if (items.includes(origin)) return originList
+  return [origin, ...items].join(', ')
+}
+
+function describeNoRootReason(feral, privilege) {
+  if (feral?.isFeral) return 'Feral Hosting detected (no root on Feral)'
+  if (privilege === 'none') return 'no sudo on this account'
+  return 'you said this account cannot use sudo'
+}
+
+// Start PVTKRRX as this user (cron keep-alive) and, on Feral, expose it
+// through the per-user nginx. Returns what happened for the summary.
+async function startUserModeRuntime(options = {}) {
+  const {
+    repoRoot,
+    runtimeDir,
+    nodePath,
+    httpPort,
+    publicBaseUrl,
+    feral,
+    exposeOnFeral,
+    confirmNginxOverwrite
+  } = options
+  const result = { keepalive: null, nginx: null, publicProbe: null }
+
+  console.log('')
+  console.log('Starting PVTKRRX as your own user (no root needed)...')
+  result.keepalive = await noRoot.installUserKeepalive({
+    appDir: repoRoot,
+    runtimeDir,
+    nodePath,
+    port: httpPort,
+    restart: true
+  })
+  const ka = result.keepalive
+  if (ka.cronOk) {
+    console.log(ka.cronAdded
+      ? `✓ Cron will check every 5 minutes and restart PVTKRRX if it stops (${ka.scriptPath})`
+      : '✓ Cron keep-alive line was already there; left your crontab as it was')
+  } else {
+    console.log(`⚠ Could not add the cron keep-alive line: ${ka.cronError}`)
+    console.log(`  PVTKRRX will not restart by itself. Add this line with \`crontab -e\`: ${noRoot.buildCronLine(ka.scriptPath)}`)
+  }
+  if (ka.running) {
+    console.log(`PASS: PVTKRRX answers on http://127.0.0.1:${httpPort}/`)
+  } else {
+    console.log(`FAIL: PVTKRRX did not answer on http://127.0.0.1:${httpPort}/ within 30 seconds (${ka.probe?.error || 'no answer'})`)
+    if (ka.startOutput) console.log(`  Start output: ${ka.startOutput}`)
+    console.log(`  Log: ${ka.logPath}`)
+  }
+
+  if (feral?.isFeral && exposeOnFeral) {
+    const home = os.homedir()
+    let plan = noRoot.planFeralNginxConf(home, httpPort)
+    if (plan.action === 'conflict') {
+      const overwrite = typeof confirmNginxOverwrite === 'function'
+        ? await confirmNginxOverwrite(plan)
+        : false
+      if (overwrite) {
+        plan = { ...plan, action: 'overwrite' }
+      } else {
+        console.log(`• Kept your existing ${plan.path} (it differs from what setup would write). Check it points at port ${httpPort}.`)
+      }
+    }
+    if (plan.action !== 'conflict') {
+      result.nginx = noRoot.applyFeralNginxConf(plan, home)
+      if (result.nginx.ok) {
+        console.log(`✓ Feral web server route ${plan.action === 'unchanged' ? 'already in place' : 'written'}: ${plan.path}`)
+      } else {
+        console.log(`⚠ Wrote ${plan.path}, but reloading Feral's nginx failed: ${result.nginx.output || 'unknown error'}`)
+        console.log('  Try: /usr/sbin/nginx -s reload -c ~/.nginx/nginx.conf')
+      }
+    } else {
+      result.nginx = { ok: false, output: 'existing pvtkrrx.conf kept' }
+    }
+    if (ka.running && publicBaseUrl) {
+      const publicManifest = `${publicBaseUrl}/manifest.json`
+      result.publicProbe = await noRoot.waitForHttp(publicManifest, {
+        timeoutMs: 20000,
+        accept: noRoot.isPvtkrrxManifestResponse
+      })
+      console.log(result.publicProbe.ok
+        ? `PASS: ${publicManifest} answers over HTTPS`
+        : `FAIL: ${publicManifest} did not answer (${result.publicProbe.error}). PVTKRRX runs, but the web address is not working yet.`)
+    }
+  }
+  return result
+}
+
+function printNotRunningFallback(repoRoot, userResult, plan = {}) {
+  console.log('')
+  if (userResult?.keepalive) {
+    console.log('PVTKRRX IS NOT RUNNING YET. Setup tried to start it, but it did not answer.')
+    console.log(`Look at the log: ${userResult.keepalive.logPath}`)
+    console.log(`Try again:       ${userResult.keepalive.scriptPath} restart`)
+    if (userResult.keepalive.cronOk) {
+      console.log('Cron will keep trying every 5 minutes.')
+    }
+    return
+  }
+  console.log('PVTKRRX IS NOT RUNNING YET. No system service was installed, so nothing was started.')
+  console.log(`Start it yourself:  cd "${repoRoot}" && npm start`)
+  console.log('It stops when you log out unless you keep it running (for example with screen, tmux or a cron restart script).')
+  if (process.platform === 'linux') {
+    console.log(plan.userMode
+      ? 'Run setup again and answer yes to "keep it running with cron" to have setup do this for you.'
+      : 'Auto-boot: run `npm run server:install-service` later if you have sudo and want systemd startup.')
+  }
+}
+
+function printUserModeSummary(userResult, options = {}) {
+  const ka = userResult?.keepalive
+  if (!ka) return false
+  if (!ka.running) return false
+  console.log('')
+  console.log('PVTKRRX IS RUNNING.')
+  if (ka.cronOk) {
+    console.log('Cron checks every 5 minutes and starts it again if it stops (including after a server reboot).')
+  } else {
+    console.log('It will NOT restart by itself until the cron line above is added.')
+  }
+  console.log(`Check it:  ${ka.scriptPath} status`)
+  console.log(`Stop it:   ${ka.scriptPath} stop   (also removes the cron line, so it stays stopped)`)
+  console.log(`Log file:  ${ka.logPath}`)
+  if (options.feral?.isFeral && userResult.publicProbe && !userResult.publicProbe.ok) {
+    console.log('The web address above is not answering yet. Re-run setup, or check ~/.nginx/conf.d/000-default-server.d/pvtkrrx.conf.')
+  }
+  return true
 }
 
 async function run() {
@@ -875,6 +1104,17 @@ async function run() {
     console.log('Press Enter to keep an existing/default value. Use "-" to clear an optional field.')
     console.log('')
 
+    const feral = noRoot.detectFeral()
+    const privilege = noRoot.detectPrivilege()
+    let userSaysSudoWorks
+    if (process.platform === 'linux' && !feral.isFeral && privilege === 'sudo-password') {
+      userSaysSudoWorks = await promptBoolean(
+        rl,
+        'Can this account use sudo (admin rights)? Answer no on shared seedboxes such as Feral, Whatbox or Ultra',
+        true
+      )
+    }
+
     const prowlarr = await discoverProwlarrConfig({ useHints: false })
     const qbit = await discoverQbitConfig({ useHints: false })
     const envQbitPort = normalizePortNumber(mergedEnv.PVTKRRX_QBIT_WEBUI_PORT || '', 0)
@@ -882,13 +1122,37 @@ async function run() {
       envQbitPort || normalizePortNumber(qbit.port || '', 0) || 8080
     )
     const missingProviders = !prowlarr.installed || !prowlarr.apiKey || !qbit.installed
-    if (process.platform === 'linux' && missingProviders) {
+    const plan = resolveInstallerPlan({
+      platform: process.platform,
+      privilege,
+      feral: feral.isFeral,
+      userSaysSudoWorks,
+      providersMissing: missingProviders
+    })
+    setRootAccessAllowed(!plan.userMode)
+    if (plan.bootstrap) {
       console.log('Prowlarr and/or qBittorrent are missing. Running the full bootstrap now so they are installed automatically.')
       console.log('')
       rl.close()
       runFullBootstrap(repoRoot)
       return
     }
+    if (plan.userMode) {
+      console.log(`No root access here: ${describeNoRootReason(feral, privilege)}.`)
+      console.log('Setup will run PVTKRRX as your own user and keep it running with cron. Nothing needs sudo.')
+      if (missingProviders) {
+        console.log('Prowlarr and/or qBittorrent were not found. Setup cannot install them without root,')
+        console.log('so enter their addresses below (or leave them empty and fill them in on the configure page later).')
+      }
+      console.log('')
+    }
+
+    const userModeDefaultPort = plan.userMode && !String(mergedEnv.PORT || '').trim()
+      ? await noRoot.pickFreePort()
+      : 0
+    const userModeDefaultHttpsPort = plan.userMode && !String(mergedEnv.HTTPS_PORT || '').trim()
+      ? await noRoot.pickFreePort({ avoid: [userModeDefaultPort] })
+      : 0
 
     const encryptionSecret = await promptValue(
       rl,
@@ -905,31 +1169,52 @@ async function run() {
       'Self-host config password',
       existingSelfHostPassword || randomSecret()
     )
-    const httpPort = await promptInteger(rl, 'HTTP port', existingPort, { min: 1, max: 65535 })
-    const httpsPort = await promptInteger(rl, 'HTTPS port', existingHttpsPort, { min: 1, max: 65535 })
+    if (userModeDefaultPort) {
+      console.log('Shared server: picked a free high port so PVTKRRX does not clash with other users.')
+    }
+    const httpPort = await promptInteger(rl, 'HTTP port', userModeDefaultPort || existingPort, { min: 1, max: 65535 })
+    const httpsPort = await promptInteger(rl, 'HTTPS port', userModeDefaultHttpsPort || existingHttpsPort, { min: 1, max: 65535 })
     const runtimeDir = await promptValue(rl, 'Runtime directory', defaultRuntimeDir)
     const safeExistingPublicBaseUrl = sanitizeHttpUrlDefault(existingPublicBaseUrl, '', {
       requireHttps: true
     })
-    const defaultHttpsMode = resolveSelfHostHttpsMode(existingHttpsMode, safeExistingPublicBaseUrl)
+    let defaultHttpsMode = resolveSelfHostHttpsMode(existingHttpsMode, safeExistingPublicBaseUrl)
+    if (feral.isFeral && existingHttpsMode !== 'skip') defaultHttpsMode = 'proxy'
+    defaultHttpsMode = resolveHttpsModeForPrivilege(defaultHttpsMode, plan.rootAllowed)
+    if (plan.userMode) {
+      console.log('HTTPS front door: "proxy" means a web server on this box already forwards to PVTKRRX')
+      console.log(feral.isFeral
+        ? `  (on Feral, setup can set that up for you at ${feral.publicBaseUrl}/).`
+        : '  (setup cannot install Caddy without root).')
+    }
     let selfHostHttpsMode = normalizeSelfHostHttpsMode(
       await promptValue(
         rl,
-        'HTTPS front door mode (freedns/domain/skip)',
+        plan.rootAllowed ? 'HTTPS front door mode (freedns/domain/proxy/skip)' : 'HTTPS front door mode (proxy/skip)',
         defaultHttpsMode
       )
     )
     if (!selfHostHttpsMode) selfHostHttpsMode = defaultHttpsMode
+    const privilegeMode = resolveHttpsModeForPrivilege(selfHostHttpsMode, plan.rootAllowed)
+    if (privilegeMode !== selfHostHttpsMode) {
+      console.log(`"${selfHostHttpsMode}" needs root to install Caddy. Using "proxy" instead: point your own web server at PVTKRRX.`)
+      selfHostHttpsMode = privilegeMode
+    }
 
-    let publicBaseUrl = (selfHostHttpsMode === 'domain' || selfHostHttpsMode === 'freedns') && !isTryCloudflareUrl(safeExistingPublicBaseUrl)
+    let publicBaseUrl = httpsModeHasPublicUrl(selfHostHttpsMode) && !isTryCloudflareUrl(safeExistingPublicBaseUrl)
       ? safeExistingPublicBaseUrl
       : ''
     let freeDnsUpdateUrl = existingFreeDnsUpdateUrl
-    if (selfHostHttpsMode === 'freedns' || selfHostHttpsMode === 'domain') {
+    if (httpsModeHasPublicUrl(selfHostHttpsMode)) {
+      const publicUrlDefault = selfHostHttpsMode === 'proxy'
+        ? (safeExistingPublicBaseUrl || feral.publicBaseUrl)
+        : safeExistingPublicBaseUrl
       publicBaseUrl = await promptHttpUrl(
         rl,
-        'Public HTTPS URL for Stremio install links',
-        safeExistingPublicBaseUrl,
+        selfHostHttpsMode === 'proxy'
+          ? 'Public HTTPS URL your web server serves PVTKRRX at'
+          : 'Public HTTPS URL for Stremio install links',
+        publicUrlDefault,
         {
           allowEmpty: false,
           requireHttps: true
@@ -957,7 +1242,7 @@ async function run() {
       selfHostHttpsMode
     )
     let playbackBaseUrl = defaultPlaybackBaseUrl
-    if (selfHostHttpsMode === 'domain' || selfHostHttpsMode === 'freedns') {
+    if (httpsModeHasPublicUrl(selfHostHttpsMode)) {
       playbackBaseUrl = await promptHttpUrl(
         rl,
         'Playback HTTPS URL for built-in /file and /playback (optional; leave blank to use the main host)',
@@ -970,12 +1255,15 @@ async function run() {
       if (!playbackBaseUrl) playbackBaseUrl = publicBaseUrl
     }
 
-    const defaultAllowedWebOrigins = buildDefaultAllowedOrigins(
+    let defaultAllowedWebOrigins = buildDefaultAllowedOrigins(
       publicBaseUrl,
       httpPort,
       httpsPort,
       String(mergedEnv.PVTKRRX_ALLOWED_WEB_ORIGINS || '').trim()
     )
+    if (selfHostHttpsMode === 'proxy') {
+      defaultAllowedWebOrigins = ensureOriginListed(defaultAllowedWebOrigins, publicBaseUrl)
+    }
     const allowedWebOrigins = normalizeOriginList(
       await promptValue(
         rl,
@@ -1008,7 +1296,7 @@ async function run() {
     const jackettApiKey = await promptValue(
       rl,
       'Prowlarr API key',
-      String(existingConfig?.jackettApiKey || '').trim(),
+      String(prowlarr.apiKey || existingConfig?.jackettApiKey || '').trim(),
       { allowEmpty: true }
     )
     if (qbitDetectedHere) {
@@ -1018,9 +1306,10 @@ async function run() {
       console.log('  Enter the URL PVTKRRX can reach (e.g. http://seedbox.example.com:8080)')
       console.log('  Only enter http://127.0.0.1:<port> if qBittorrent really runs on this same server.')
     }
+    const feralQbitUrl = feral.isFeral ? noRoot.feralQbitDefaultUrl(os.homedir()) : ''
     const qbitUrlDefault = qbitDetectedHere
       ? sanitizeHttpUrlDefault(preferredQbitUrl || existingConfig?.qbitUrl || '', preferredQbitUrl)
-      : sanitizeHttpUrlDefault(existingConfig?.qbitUrl || '', '', { allowEmpty: true })
+      : sanitizeHttpUrlDefault(existingConfig?.qbitUrl || feralQbitUrl || '', '', { allowEmpty: true })
     const qbitUrl = await promptHttpUrl(
       rl,
       'qBittorrent URL',
@@ -1072,7 +1361,14 @@ async function run() {
     let installService = false
     let serviceName = defaultServiceName()
     let serviceUser = defaultServiceUser()
-    if (process.platform === 'linux') {
+    let startUserMode = false
+    let exposeOnFeral = false
+    if (plan.keepalive) {
+      startUserMode = await promptBoolean(rl, 'Start PVTKRRX now and keep it running with cron (no root needed)', true)
+      if (startUserMode && plan.feralNginx && selfHostHttpsMode === 'proxy' && publicBaseUrl) {
+        exposeOnFeral = await promptBoolean(rl, `Make PVTKRRX reachable at ${publicBaseUrl}/ through your Feral web server`, true)
+      }
+    } else if (plan.systemd) {
       installService = await promptBoolean(rl, 'Install/start systemd service for auto-boot', true)
       if (installService) {
         serviceName = await promptValue(rl, 'systemd service name', serviceName)
@@ -1080,6 +1376,7 @@ async function run() {
       }
     }
 
+    const proxyEnvUpdates = buildProxyEnvUpdates(selfHostHttpsMode, publicBaseUrl, mergedEnv)
     updateDotEnvFile(envPath, {
       ENCRYPTION_SECRET: encryptionSecret,
       AUTH_TOKEN_SECRET: authTokenSecret,
@@ -1093,8 +1390,10 @@ async function run() {
       PVTKRRX_PLAYBACK_BASE_URL: playbackBaseUrl,
       PVTKRRX_ALLOWED_WEB_ORIGINS: allowedWebOrigins,
       PORT: String(httpPort),
-      HTTPS_PORT: String(httpsPort)
+      HTTPS_PORT: String(httpsPort),
+      ...proxyEnvUpdates
     })
+    Object.assign(process.env, proxyEnvUpdates)
 
     process.env.ENCRYPTION_SECRET = encryptionSecret
     process.env.AUTH_TOKEN_SECRET = authTokenSecret
@@ -1113,7 +1412,7 @@ async function run() {
     if (selfHostHttpsMode === 'freedns') {
       await updateFreeDnsRecord(freeDnsUpdateUrl)
     }
-    if (selfHostHttpsMode === 'domain' || selfHostHttpsMode === 'freedns') {
+    if (plan.caddy && httpsModeInstallsCaddy(selfHostHttpsMode)) {
       const legacyTunnelResult = disableLegacyCloudflareTunnel(repoRoot)
       if (legacyTunnelResult?.message) {
         console.log(legacyTunnelResult.message)
@@ -1189,10 +1488,27 @@ async function run() {
       }
     }
 
-    const displayOrigin = deriveDisplayOrigin(publicBaseUrl, httpPort)
+    let userModeResult = null
+    if (startUserMode) {
+      userModeResult = await startUserModeRuntime({
+        repoRoot,
+        runtimeDir,
+        nodePath: bundledNodePath,
+        httpPort,
+        publicBaseUrl,
+        feral,
+        exposeOnFeral,
+        confirmNginxOverwrite: (nginxPlan) => {
+          console.log(`${nginxPlan.path} already exists and is different from what setup would write.`)
+          return promptBoolean(rl, 'Replace it with the PVTKRRX version', false)
+        }
+      })
+    }
+
+    const displayOrigin = deriveDisplayOrigin(publicBaseUrl, httpPort, selfHostHttpsMode)
     const configureBootstrapUrl = buildServerAdminBootstrapUrl(displayOrigin, adminState.token)
     console.log('')
-    console.log('PVTKRRX server install complete')
+    console.log('PVTKRRX server setup finished')
     console.log(`App directory: ${repoRoot}`)
     console.log(`Runtime directory: ${runtimeDir}`)
     console.log(`HTTPS mode: ${describeSelfHostHttpsMode(selfHostHttpsMode)}`)
@@ -1213,14 +1529,8 @@ async function run() {
       console.log(`systemd service: ${serviceResult.serviceName}.service`)
       console.log(`Service unit: ${serviceResult.unitPath}`)
       console.log(`Service user: ${serviceResult.user}`)
-    } else {
-      console.log('')
-      console.log('PVTKRRX IS NOT RUNNING YET. No system service was installed, so nothing was started.')
-      console.log(`Start it yourself:  cd "${repoRoot}" && npm start`)
-      console.log('It stops when you log out unless you keep it running (for example with screen, tmux or a cron restart script).')
-      if (process.platform === 'linux') {
-        console.log('Auto-boot: run `npm run server:install-service` later if you have sudo and want systemd startup.')
-      }
+    } else if (!printUserModeSummary(userModeResult, { feral })) {
+      printNotRunningFallback(repoRoot, userModeResult, plan)
     }
   } finally {
     rl.close()
@@ -1295,8 +1605,19 @@ async function runAuto() {
   const existingSelfHostPassword = resolveExistingSelfHostPassword(defaultRuntimeDir, mergedEnv)
   const existingConfig = loadExistingServerConfig(defaultRuntimeDir, existingSecret)
   const bundledNodePath = String(process.env.PVTKRRX_NODE_PATH || process.execPath).trim() || process.execPath
-  const httpPort = Number.parseInt(String(mergedEnv.PORT || '7000').trim(), 10) || 7000
-  const httpsPort = Number.parseInt(String(mergedEnv.HTTPS_PORT || '7001').trim(), 10) || 7001
+  const feral = noRoot.detectFeral()
+  const privilege = noRoot.detectPrivilege()
+  // Non-interactive: a password-sudo account keeps the old behaviour (try sudo).
+  const rootPlan = resolveInstallerPlan({ platform: process.platform, privilege, feral: feral.isFeral })
+  setRootAccessAllowed(!rootPlan.userMode)
+  const userModePort = rootPlan.userMode && !String(mergedEnv.PORT || '').trim()
+    ? await noRoot.pickFreePort()
+    : 0
+  const userModeHttpsPort = rootPlan.userMode && !String(mergedEnv.HTTPS_PORT || '').trim()
+    ? await noRoot.pickFreePort({ avoid: [userModePort] })
+    : 0
+  const httpPort = userModePort || Number.parseInt(String(mergedEnv.PORT || '7000').trim(), 10) || 7000
+  const httpsPort = userModeHttpsPort || Number.parseInt(String(mergedEnv.HTTPS_PORT || '7001').trim(), 10) || 7001
   const existingPublicBaseUrl = sanitizeHttpUrlDefault(mergedEnv.PVTKRRX_PUBLIC_BASE_URL || '', '', {
     requireHttps: true
   })
@@ -1308,12 +1629,21 @@ async function runAuto() {
     allowEmpty: true
   })
   const existingHttpsMode = normalizeSelfHostHttpsMode(mergedEnv.PVTKRRX_SELF_HOST_HTTPS_MODE || '')
-  const selfHostHttpsMode = resolveSelfHostHttpsMode(existingHttpsMode, existingPublicBaseUrl)
-  let publicBaseUrl = (selfHostHttpsMode === 'domain' || selfHostHttpsMode === 'freedns') && !isTryCloudflareUrl(existingPublicBaseUrl)
+  let selfHostHttpsMode = resolveSelfHostHttpsMode(existingHttpsMode, existingPublicBaseUrl)
+  let publicBaseUrl = httpsModeHasPublicUrl(selfHostHttpsMode) && !isTryCloudflareUrl(existingPublicBaseUrl)
     ? existingPublicBaseUrl
     : ''
+  if (rootPlan.userMode) {
+    if (feral.isFeral && existingHttpsMode !== 'skip' && (!publicBaseUrl || !existingHttpsMode)) {
+      selfHostHttpsMode = 'proxy'
+      publicBaseUrl = publicBaseUrl || feral.publicBaseUrl
+    } else {
+      selfHostHttpsMode = resolveHttpsModeForPrivilege(selfHostHttpsMode, false)
+      if (selfHostHttpsMode === 'proxy' && !publicBaseUrl) selfHostHttpsMode = 'skip'
+    }
+  }
 
-  if ((selfHostHttpsMode === 'domain' || selfHostHttpsMode === 'freedns') && !publicBaseUrl) {
+  if (httpsModeHasPublicUrl(selfHostHttpsMode) && !publicBaseUrl) {
     throw new Error(`PVTKRRX_SELF_HOST_HTTPS_MODE=${selfHostHttpsMode} requires PVTKRRX_PUBLIC_BASE_URL to be set`)
   }
 
@@ -1395,12 +1725,16 @@ async function runAuto() {
   const selfHostPassword = existingSelfHostPassword || randomSecret()
 
   // ── Write .env ──
-  const allowedWebOrigins = buildDefaultAllowedOrigins(
+  let allowedWebOrigins = buildDefaultAllowedOrigins(
     publicBaseUrl,
     httpPort,
     httpsPort,
     String(mergedEnv.PVTKRRX_ALLOWED_WEB_ORIGINS || '').trim()
   )
+  if (selfHostHttpsMode === 'proxy') {
+    allowedWebOrigins = ensureOriginListed(allowedWebOrigins, publicBaseUrl)
+  }
+  const proxyEnvUpdates = buildProxyEnvUpdates(selfHostHttpsMode, publicBaseUrl, mergedEnv)
 
   updateDotEnvFile(envPath, {
     ENCRYPTION_SECRET: encryptionSecret,
@@ -1415,8 +1749,10 @@ async function runAuto() {
     PVTKRRX_PLAYBACK_BASE_URL: playbackBaseUrl,
     PVTKRRX_ALLOWED_WEB_ORIGINS: allowedWebOrigins,
     PORT: String(httpPort),
-    HTTPS_PORT: String(httpsPort)
+    HTTPS_PORT: String(httpsPort),
+    ...proxyEnvUpdates
   })
+  Object.assign(process.env, proxyEnvUpdates)
 
   // ── Set process env for normalizeAddonConfig ──
   process.env.ENCRYPTION_SECRET = encryptionSecret
@@ -1436,7 +1772,7 @@ async function runAuto() {
   if (selfHostHttpsMode === 'freedns') {
     await updateFreeDnsRecord(existingFreeDnsUpdateUrl)
   }
-  if (selfHostHttpsMode === 'domain' || selfHostHttpsMode === 'freedns') {
+  if (rootPlan.caddy && httpsModeInstallsCaddy(selfHostHttpsMode)) {
     const legacyTunnelResult = disableLegacyCloudflareTunnel(repoRoot)
     if (legacyTunnelResult?.message) {
       console.log(legacyTunnelResult.message)
@@ -1500,7 +1836,20 @@ async function runAuto() {
 
   // ── systemd service ──
   let serviceResult = null
-  if (process.platform === 'linux') {
+  let userModeResult = null
+  if (rootPlan.keepalive) {
+    userModeResult = await startUserModeRuntime({
+      repoRoot,
+      runtimeDir: defaultRuntimeDir,
+      nodePath: bundledNodePath,
+      httpPort,
+      publicBaseUrl,
+      feral,
+      exposeOnFeral: rootPlan.feralNginx && selfHostHttpsMode === 'proxy' && Boolean(publicBaseUrl),
+      // Non-interactive: never replace a pvtkrrx.conf the user changed.
+      confirmNginxOverwrite: () => false
+    })
+  } else if (rootPlan.systemd) {
     const serviceName = defaultServiceName()
     const serviceUser = defaultServiceUser()
     ensureOwnership(defaultRuntimeDir, serviceUser, repoRoot)
@@ -1517,7 +1866,7 @@ async function runAuto() {
     }
   }
 
-  const displayOrigin = deriveDisplayOrigin(publicBaseUrl, httpPort)
+  const displayOrigin = deriveDisplayOrigin(publicBaseUrl, httpPort, selfHostHttpsMode)
   const configureBootstrapUrl = buildServerAdminBootstrapUrl(displayOrigin, adminState.token)
   console.log('')
   console.log('─── Summary ───')
@@ -1529,6 +1878,11 @@ async function runAuto() {
   if (playbackOriginLine) console.log(playbackOriginLine)
   console.log(`HTTP port:   ${httpPort}`)
   console.log(`Node binary: ${bundledNodePath}`)
+  if (rootPlan.keepalive && !printUserModeSummary(userModeResult, { feral })) {
+    printNotRunningFallback(repoRoot, userModeResult, rootPlan)
+  } else if (!rootPlan.keepalive && !serviceResult) {
+    printNotRunningFallback(repoRoot, null, rootPlan)
+  }
 }
 
 if (require.main === module) {
@@ -1541,6 +1895,17 @@ if (require.main === module) {
 }
 
 module.exports = {
+  basePathFromUrl,
+  buildProxyEnvUpdates,
+  ensureOriginListed,
+  httpsModeHasPublicUrl,
+  httpsModeInstallsCaddy,
+  normalizeSelfHostHttpsMode,
+  resolveHttpsModeForPrivilege,
+  resolveInstallerPlan,
+  rootAccess,
+  runAsRoot,
+  setRootAccessAllowed,
   buildServerAdminBootstrapUrl,
   buildDefaultAllowedOrigins,
   defaultServiceName,
