@@ -203,7 +203,8 @@ async function run() {
     assert.equal(installer.resolveInstallPlaybackBaseUrl('', base, 'proxy'), base)
     assert.deepEqual(installer.buildProxyEnvUpdates('proxy', base, {}), {
       PVTKRRX_BASE_PATH: '/pvtkrrx',
-      PVTKRRX_TRUST_PROXY: 'true'
+      PVTKRRX_TRUST_PROXY: 'true',
+      PVTKRRX_LISTEN_HOST: '127.0.0.1'
     })
     assert.deepEqual(installer.buildProxyEnvUpdates('domain', 'https://x.example.com', {}), {})
     assert.deepEqual(installer.buildProxyEnvUpdates('domain', 'https://x.example.com', { PVTKRRX_BASE_PATH: '/pvtkrrx' }), { PVTKRRX_BASE_PATH: '' })

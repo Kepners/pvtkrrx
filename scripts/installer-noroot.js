@@ -252,6 +252,7 @@ function buildKeepaliveScript(options = {}) {
 #   ${scriptPath} restart  restart it (setup does this so new settings apply)
 #   ${scriptPath} stop     stop PVTKRRX and remove the cron line (stays stopped)
 set -u
+umask 077
 export PATH=${shellQuote(nodeDir)}:/usr/local/bin:/usr/bin:/bin:\${PATH:-}
 
 APP_DIR=${shellQuote(appDir)}
@@ -260,7 +261,7 @@ SCREEN_NAME=${shellQuote(screenName)}
 MATCH=${shellQuote(match)}
 
 is_running() {
-  pgrep -f -- "$MATCH" >/dev/null 2>&1
+  pgrep -u "$(id -u)" -f -- "$MATCH" >/dev/null 2>&1
 }
 
 start_app() {
@@ -278,7 +279,7 @@ start_app() {
 }
 
 restart_app() {
-  pkill -f -- "$MATCH" 2>/dev/null || true
+  pkill -u "$(id -u)" -f -- "$MATCH" 2>/dev/null || true
   for _ in $(seq 1 30); do
     is_running || break
     sleep 1
@@ -289,7 +290,7 @@ restart_app() {
 stop_app() {
   current="$(crontab -l 2>/dev/null || true)"
   printf '%s\\n' "$current" | grep -vF -- "$SELF" | grep -v '^$' | crontab - 2>/dev/null || true
-  pkill -f -- "$MATCH" 2>/dev/null || true
+  pkill -u "$(id -u)" -f -- "$MATCH" 2>/dev/null || true
   echo "PVTKRRX stopped, and cron will no longer restart it. Run setup again to turn it back on."
 }
 
@@ -311,6 +312,7 @@ function writeKeepaliveScript(options = {}, deps = {}) {
   const chmodSync = deps.chmodSync || fs.chmodSync
   const runtimeDir = String(options.runtimeDir || '').trim()
   mkdirSync(runtimeDir, { recursive: true })
+  try { chmodSync(runtimeDir, 0o700) } catch (_) {}
   const scriptPath = path.join(runtimeDir, KEEPALIVE_SCRIPT_NAME)
   const logPath = path.join(runtimeDir, 'pvtkrrx.log')
   const body = buildKeepaliveScript({
@@ -407,11 +409,11 @@ location ${prefix} {
 
 // Returns { action: 'created' | 'unchanged' | 'conflict', path, existing }.
 // Never overwrites a different existing file unless `overwrite` is true.
-function planFeralNginxConf(home, port, deps = {}) {
+function planFeralNginxConf(home, port, deps = {}, basePath = FERAL_BASE_PATH) {
   const existsSync = deps.existsSync || fs.existsSync
   const readFileSync = deps.readFileSync || fs.readFileSync
   const confPath = path.join(feralNginxDir(home), `${FERAL_APP_NAME}.conf`)
-  const body = buildFeralNginxConf(port)
+  const body = buildFeralNginxConf(port, basePath)
   if (!existsSync(confPath)) return { action: 'create', path: confPath, body }
   const existing = String(readFileSync(confPath, 'utf8'))
   if (existing === body) return { action: 'unchanged', path: confPath, body }

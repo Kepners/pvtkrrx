@@ -1,0 +1,117 @@
+// Shared-seedbox guard regressions (Feral and similar).
+//
+// On a shared box other customers can reach this box's 127.0.0.1 ports
+// directly, and a reverse proxy makes every internet request arrive from
+// loopback too. These checks pin the rules that stop either of them getting
+// the owner's rights or the owner's saved config:
+//   1. On a self-host server, /local/ is locked like /selfhost/.
+//   2. In sub-path mode, or "proxy" front-door mode even at a root URL,
+//      loopback is never "the owner" by network position.
+//   3. Without either, a plain self-host server behaves as before.
+//   4. The installer refuses a web-address path it cannot serve, writes the
+//      keep-alive so it only sees this user's processes, and keeps .env owner-only.
+'use strict'
+
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+
+process.env.ENCRYPTION_SECRET = 'shared-host-smoke-secret-1234567890123456789'
+process.env.AUTH_TOKEN_SECRET = 'shared-host-auth-secret-1234567890123456789'
+process.env.PVTKRRX_SELF_HOST_MODE = 'true'
+delete process.env.PVTKRRX_HOSTED_RELAY
+delete process.env.PVTKRRX_BASE_PATH
+delete process.env.PVTKRRX_SELF_HOST_HTTPS_MODE
+process.env.PVTKRRX_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pvtkrrx-sharedhost-'))
+
+const shared = require('../src/lib/shared')
+const installer = require('../scripts/server-installer')
+const noRoot = require('../scripts/installer-noroot')
+
+function fakeReq({ ip = '127.0.0.1', config = 'local', headers = {} } = {}) {
+  return {
+    params: { config },
+    headers,
+    socket: { remoteAddress: ip },
+    connection: { remoteAddress: ip },
+    get(name) { return headers[String(name).toLowerCase()] }
+  }
+}
+
+function runWithConfig(req) {
+  return new Promise(resolve => {
+    const res = {
+      statusCode: 200,
+      setHeader() {},
+      status(code) { this.statusCode = code; return this },
+      json(body) { resolve({ status: this.statusCode, body }) },
+      send(body) { resolve({ status: this.statusCode, body }) }
+    }
+    Promise.resolve(shared.withConfig(req, res, () => resolve({ status: 200, next: true })))
+      .catch(error => resolve({ status: 500, error }))
+  })
+}
+
+function adminToken() {
+  const file = path.join(process.env.PVTKRRX_RUNTIME_DIR, 'server-admin-token')
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : ''
+}
+
+async function main() {
+  // 3. Baseline: plain self-host server, loopback is still the owner.
+  assert.equal(shared.isSameHostRequest(fakeReq()), true, 'plain self-host: loopback stays owner')
+  assert.equal((await runWithConfig(fakeReq({ config: 'local' }))).status, 200, 'plain self-host: owner on loopback can use /local/')
+
+  // 1. /local/ from the internet is locked like /selfhost/.
+  const remoteLocal = await runWithConfig(fakeReq({ ip: '203.0.113.9', config: 'local' }))
+  assert.equal(remoteLocal.status, 403, '/local/ from a remote IP must be refused on a self-host server')
+  const remoteSelfhost = await runWithConfig(fakeReq({ ip: '203.0.113.9', config: 'selfhost' }))
+  assert.equal(remoteSelfhost.status, 403, '/selfhost/ from a remote IP stays refused')
+  const token = adminToken()
+  assert.ok(token, 'self-host admin token file exists')
+  const remoteWithToken = await runWithConfig(fakeReq({ ip: '203.0.113.9', config: 'local', headers: { 'x-pvtkrrx-admin-token': token } }))
+  assert.equal(remoteWithToken.status, 200, 'the owner with the admin token can still use /local/')
+
+  // 2a. Sub-path mode: a co-tenant on loopback with no proxy headers is not the owner.
+  process.env.PVTKRRX_BASE_PATH = '/pvtkrrx'
+  assert.equal(shared.isSameHostRequest(fakeReq()), false, 'sub-path mode: bare loopback is not the owner')
+  assert.equal((await runWithConfig(fakeReq({ config: 'local' }))).status, 403, 'sub-path mode: co-tenant on loopback cannot use /local/')
+  delete process.env.PVTKRRX_BASE_PATH
+
+  // 2b. Proxy front-door at a ROOT URL (no base path): still never the owner.
+  process.env.PVTKRRX_SELF_HOST_HTTPS_MODE = 'proxy'
+  assert.equal(shared.isSameHostRequest(fakeReq({ headers: { 'x-forwarded-for': '8.8.8.8' } })), false, 'proxy mode at root: proxied request is not the owner')
+  assert.equal(shared.isSameHostRequest(fakeReq()), false, 'proxy mode at root: bare loopback is not the owner')
+  delete process.env.PVTKRRX_SELF_HOST_HTTPS_MODE
+  assert.equal(shared.isSameHostRequest(fakeReq()), true, 'back to plain mode: loopback is owner again')
+
+  // 4a. Installer refuses an unservable path, and builds nginx from the same path.
+  assert.throws(
+    () => installer.buildProxyEnvUpdates('proxy', 'https://alice.argus.feralhosting.com/my%20app', {}),
+    /can only use letters/,
+    'installer must refuse a path the app would silently ignore'
+  )
+  const custom = noRoot.planFeralNginxConf(fs.mkdtempSync(path.join(os.tmpdir(), 'pvtkrrx-home-')), 23456, {}, '/stremio')
+  assert.match(custom.body, /location \/stremio\/ \{/, 'nginx route follows the chosen path')
+
+  // 4b. Keep-alive only sees this user's processes, and creates files owner-only.
+  const script = noRoot.buildKeepaliveScript({ appDir: '/home/alice/apps/pvtkrrx', nodePath: '/home/alice/.local/node/bin/node', scriptPath: '/home/alice/k.sh', logPath: '/home/alice/p.log' })
+  assert.match(script, /umask 077/, 'keep-alive sets umask 077')
+  assert.match(script, /pgrep -u "\$\(id -u\)" -f/, 'keep-alive pgrep is limited to this user')
+  assert.doesNotMatch(script, /pkill -f/, 'every pkill is limited to this user')
+
+  // 4c. .env is written owner-only (POSIX only; Windows has no mode bits).
+  if (process.platform !== 'win32') {
+    const envFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pvtkrrx-env-')), '.env')
+    installer.updateDotEnvFile(envFile, { PVTKRRX_SELF_HOST_PASSWORD: 'x' })
+    assert.equal(fs.statSync(envFile).mode & 0o777, 0o600, '.env must be 0600')
+  }
+
+  console.log('Smoke shared-host guard passed')
+}
+
+main().then(() => process.exit(0)).catch(error => {
+  console.error(error)
+  process.exit(1)
+})

@@ -917,14 +917,24 @@ function hasReverseProxyHeaders(req) {
   )
 }
 
+function isProxyFrontDoorMode() {
+  return SELF_HOST_SERVER_MODE && /^proxy$/i.test(String(process.env.PVTKRRX_SELF_HOST_HTTPS_MODE || '').trim())
+}
+
 function isSameHostRequest(req) {
   if (IS_HOSTED_RELAY_RUNTIME) return false
   const clientIp = getSocketIp(req)
   if (!clientIp) return false
   // Sub-path mode means a reverse proxy on this box forwards public traffic
   // from loopback. A forwarded request is the internet, not the owner at the
-  // keyboard, so it must not inherit same-host admin rights.
-  if (getBasePath() && hasReverseProxyHeaders(req)) return false
+  // keyboard, so it must not inherit same-host admin rights. Sub-path installs
+  // also run on SHARED seedboxes (Feral), where other customers can reach this
+  // box's loopback ports directly without any proxy header. So in sub-path
+  // mode nobody is "the owner" by network position: admin needs the token.
+  // The same holds for any install behind an existing reverse proxy
+  // ("proxy" front-door mode), even one served at the root of a domain, where
+  // every internet request also arrives from loopback.
+  if (getBasePath() || isProxyFrontDoorMode()) return false
   if (isLoopbackIp(clientIp)) return true
   try {
     return getLanIpv4Addresses().includes(clientIp)
@@ -2987,7 +2997,12 @@ async function applySelfHostAdminEntitlementToConfig(config = {}) {
 // token, are unaffected. Everything else must use the encrypted config-token
 // route that /configure already generates, which carries its own secret.
 function selfHostAliasAllowed(req) {
-  if (!isSelfHostConfigAlias(req.params?.config)) return true
+  // On a self-host SERVER, /local/ loads the same saved disk config (with the
+  // owner's secrets) as /selfhost/, so it gets the same owner lock. The desktop
+  // runtime is not SELF_HOST_SERVER_MODE and keeps /local/ as before.
+  const alias = String(req.params?.config || '').trim().toLowerCase()
+  const lockedAlias = isSelfHostConfigAlias(alias) || (SELF_HOST_SERVER_MODE && alias === 'local')
+  if (!lockedAlias) return true
   if (isSameHostRequest(req)) return true
   if (hasServerAdminToken(req)) return true
   return false

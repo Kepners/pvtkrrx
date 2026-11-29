@@ -3614,7 +3614,10 @@ function startLocalServers(options = {}) {
   const httpServer = http.createServer(app)
   state.httpServer = httpServer
   trackServerSockets(httpServer, state.httpSockets)
-  httpServer.listen(port, () => {
+  // PVTKRRX_LISTEN_HOST=127.0.0.1 keeps a proxied install (e.g. a shared
+  // seedbox behind nginx) off the public interface. Unset = all interfaces.
+  const listenHost = String(process.env.PVTKRRX_LISTEN_HOST || '').trim() || undefined
+  httpServer.listen(port, listenHost, () => {
     logger.log(`PVTKRRX HTTP  → http://localhost:${port}`)
     logger.log(`Configure:      http://localhost:${port}/configure`)
     if (enableLanAlias && !lanAlias) {
@@ -3675,7 +3678,7 @@ function startLocalServers(options = {}) {
         }
         httpsServer.once('listening', onListening)
         httpsServer.once('error', onError)
-        httpsServer.listen(httpsPort)
+        httpsServer.listen(httpsPort, String(process.env.PVTKRRX_LISTEN_HOST || '').trim() || undefined)
       })
       logger.log(`PVTKRRX HTTPS → https://localhost:${httpsPort} (self-signed — trust cert in browser first)`)
       httpsServer.on('error', (err) => {

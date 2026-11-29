@@ -9,6 +9,7 @@ const { stdin: input, stdout: output } = require('node:process')
 
 const { loadSecureJsonFile, saveSecureJsonFile } = require('../src/utils/secureJsonFile')
 const { ensureServerAdminToken } = require('../src/utils/serverAdminToken')
+const { normalizeBasePath } = require('../src/utils/basePath')
 const { discoverProwlarrConfig, discoverQbitConfig, ensureProwlarrQbitDownloadClient } = require('../src/utils/provision')
 const { installSystemdService } = require('./install-systemd-service')
 const noRoot = require('./installer-noroot')
@@ -68,7 +69,12 @@ function updateDotEnvFile(filePath, updates) {
   }
 
   const body = `${nextLines.filter((line, index, arr) => index < arr.length - 1 || line !== '').join('\n')}\n`
-  fs.writeFileSync(filePath, body, 'utf8')
+  // .env holds the admin token and the key that decrypts saved credentials.
+  // Owner-only, because seedboxes are shared with other customers.
+  fs.writeFileSync(filePath, body, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(filePath, 0o600) } catch (_) {}
+  }
 }
 
 function randomSecret(bytes = 32) {
@@ -924,15 +930,22 @@ function resolveInstallerPlan(options = {}) {
 // Env keys for running behind an existing (prefix-stripping) proxy.
 function buildProxyEnvUpdates(httpsMode, publicBaseUrl, existingEnv = {}) {
   if (httpsMode === 'proxy') {
+    const basePath = basePathFromUrl(publicBaseUrl)
+    if (basePath && !normalizeBasePath(basePath)) {
+      throw new Error(`The web address path "${basePath}" can only use letters, numbers, dots, dashes and underscores, for example /pvtkrrx. Run setup again with a plain path.`)
+    }
     return {
-      PVTKRRX_BASE_PATH: basePathFromUrl(publicBaseUrl),
-      PVTKRRX_TRUST_PROXY: 'true'
+      PVTKRRX_BASE_PATH: basePath,
+      PVTKRRX_TRUST_PROXY: 'true',
+      // Only the local proxy should reach PVTKRRX; never the open internet.
+      PVTKRRX_LISTEN_HOST: '127.0.0.1'
     }
   }
-  // Leaving proxy mode: clear a stale prefix rather than keep serving under it.
-  return Object.prototype.hasOwnProperty.call(existingEnv, 'PVTKRRX_BASE_PATH')
-    ? { PVTKRRX_BASE_PATH: '' }
-    : {}
+  // Leaving proxy mode: clear a stale prefix/bind rather than keep them.
+  const cleared = {}
+  if (Object.prototype.hasOwnProperty.call(existingEnv, 'PVTKRRX_BASE_PATH')) cleared.PVTKRRX_BASE_PATH = ''
+  if (Object.prototype.hasOwnProperty.call(existingEnv, 'PVTKRRX_LISTEN_HOST')) cleared.PVTKRRX_LISTEN_HOST = ''
+  return cleared
 }
 
 function ensureOriginListed(originList, publicBaseUrl) {
@@ -992,7 +1005,9 @@ async function startUserModeRuntime(options = {}) {
 
   if (feral?.isFeral && exposeOnFeral) {
     const home = os.homedir()
-    let plan = noRoot.planFeralNginxConf(home, httpPort)
+    // The nginx route must use the same path the app was told it lives under.
+    const feralBasePath = basePathFromUrl(publicBaseUrl) || noRoot.FERAL_BASE_PATH
+    let plan = noRoot.planFeralNginxConf(home, httpPort, {}, feralBasePath)
     if (plan.action === 'conflict') {
       const overwrite = typeof confirmNginxOverwrite === 'function'
         ? await confirmNginxOverwrite(plan)
@@ -1806,6 +1821,9 @@ async function runAuto() {
   }, { includeLocalSecrets: true })
 
   fs.mkdirSync(defaultRuntimeDir, { recursive: true })
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(defaultRuntimeDir, 0o700) } catch (_) {}
+  }
   const localConfigPath = path.join(defaultRuntimeDir, 'local-config.json')
   saveSecureJsonFile(localConfigPath, nextConfig, { secret: encryptionSecret })
   const adminState = ensureServerAdminToken(defaultRuntimeDir, {
