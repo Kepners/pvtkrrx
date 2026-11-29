@@ -1584,9 +1584,7 @@ app.post('/local-config', requireLocalNetworkRoute, async (req, res) => {
     scheduleLocalProviderWarmup(persisted, console, 'local-config-save').catch(err => {
       console.warn('[config-save] Provider warmup failed:', err.message)
     })
-    scheduleSportsCatalogPrewarm(persisted, console, 'local-config-save', {
-      defaultEnabled: SELF_HOST_SERVER_MODE
-    }).catch(err => {
+    scheduleSportsCatalogPrewarm(persisted, console, 'local-config-save').catch(err => {
       console.warn('[config-save] Sports prewarm failed:', err.message)
     })
     res.json({
@@ -1620,9 +1618,7 @@ app.post('/server-config', requireCsrfToken, requireServerAdminToken, async (req
     scheduleLocalProviderWarmup(persisted, console, 'server-config-save').catch(err => {
       console.warn('[server-config-save] Provider warmup failed:', err.message)
     })
-    scheduleSportsCatalogPrewarm(persisted, console, 'server-config-save', {
-      defaultEnabled: SELF_HOST_SERVER_MODE
-    }).catch(err => {
+    scheduleSportsCatalogPrewarm(persisted, console, 'server-config-save').catch(err => {
       console.warn('[server-config-save] Sports prewarm failed:', err.message)
     })
     res.json({
@@ -3592,9 +3588,7 @@ function startLocalServers(options = {}) {
     const warmTimer = setTimeout(() => {
       repairLocalProwlarrConfig(bootConfig, logger, 'server-boot')
         .then((repairedConfig) => {
-          scheduleSportsCatalogPrewarm(repairedConfig, logger, 'server-boot', {
-            defaultEnabled: SELF_HOST_SERVER_MODE
-          }).catch(err => {
+          scheduleSportsCatalogPrewarm(repairedConfig, logger, 'server-boot').catch(err => {
             logger.warn('[boot] Sports prewarm failed:', err.message)
           })
           return scheduleLocalProviderWarmup(repairedConfig, logger, 'server-boot')

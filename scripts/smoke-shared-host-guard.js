@@ -108,6 +108,21 @@ async function main() {
     assert.equal(fs.statSync(envFile).mode & 0o777, 0o600, '.env must be 0600')
   }
 
+  // 5. No background sports searches against the owner's trackers unless asked.
+  const { scheduleSportsCatalogPrewarm } = require('../src/utils/sportsCatalogPrewarm')
+  const prowlarrConfig = { jackettUrl: 'http://127.0.0.1:9696', jackettApiKey: 'smoke-key' }
+  const quietLogger = { log() {}, warn() {}, error() {} }
+  delete process.env.PVTKRRX_SPORTS_PREWARM
+  // Same arguments the boot and config-save paths used to pass on a self-host server.
+  const defaultRun = await scheduleSportsCatalogPrewarm(prowlarrConfig, quietLogger, 'smoke-boot', { defaultEnabled: true })
+  assert.equal(defaultRun?.skipped, true, 'self-host server must not run hourly sports searches by default')
+  const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8')
+  assert.doesNotMatch(indexSource, /scheduleSportsCatalogPrewarm\([^)]*defaultEnabled/, 'no caller may switch sports prewarm on by default')
+  process.env.PVTKRRX_SPORTS_PREWARM = 'true'
+  const optedIn = await scheduleSportsCatalogPrewarm(prowlarrConfig, quietLogger, 'smoke-boot', { delayMs: 3600000, intervalMs: 0 })
+  assert.equal(optedIn?.scheduled, true, 'owner can still switch sports prewarm on')
+  delete process.env.PVTKRRX_SPORTS_PREWARM
+
   console.log('Smoke shared-host guard passed')
 }
 

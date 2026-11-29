@@ -291,9 +291,12 @@ async function prewarmSportsCatalogIndex(config = {}, options = {}) {
   }
 }
 
+// Background sports searches hit every tracker in the owner's Prowlarr each
+// hour. Private trackers watch automated traffic, and many users never want
+// sports, so this stays off unless the owner sets PVTKRRX_SPORTS_PREWARM=true.
+// Opening a sports catalog still searches on demand either way.
 function scheduleSportsCatalogPrewarm(config = {}, logger = console, reason = 'boot', options = {}) {
-  const defaultEnabled = options.defaultEnabled === true
-  const enabled = parseBooleanEnv(process.env.PVTKRRX_SPORTS_PREWARM, defaultEnabled)
+  const enabled = parseBooleanEnv(process.env.PVTKRRX_SPORTS_PREWARM, false)
   if (!enabled || !hasSportsProviderConfig(config)) return Promise.resolve({ skipped: true })
 
   const delayMs = Math.max(
