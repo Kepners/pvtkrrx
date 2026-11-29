@@ -35,7 +35,9 @@ function qbitFallbackPath(req, payload) {
   const expected = Buffer.from(String(fallback.configDigest), 'hex')
   const actual = Buffer.from(actualDigest, 'hex')
   if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) return ''
-  return `/${encodeURIComponent(config)}/playback/${encodeURIComponent(fallback.token)}`
+  // Lazy: shared.js loads the handlers, so a top-level require would be circular.
+  const { withBasePath } = require('../lib/shared')
+  return withBasePath(`/${encodeURIComponent(config)}/playback/${encodeURIComponent(fallback.token)}`)
 }
 
 function debridPreparingResponseMode() {
@@ -529,5 +531,6 @@ module.exports = {
   handleDebridPlayback,
   handleDebridPlaybackHead,
   _clearDebridPlaybackJobs: () => debridPlaybackJobs.clear(),
+  _qbitFallbackPath: qbitFallbackPath,
   handleDebridTest
 }

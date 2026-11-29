@@ -3108,6 +3108,9 @@
   <script>
     const routeParity = window.PVTKRRXRouteParity;
     const runtimeBootstrap = window.__PVTKRRX_RUNTIME_BOOTSTRAP__ || {};
+    // Sub-path hosting (PVTKRRX_BASE_PATH): the server injects the base path and a
+    // fetch() shim that prefixes same-origin '/...' calls. Non-fetch links and
+    // install URLs go through appPath(). Empty base path = unchanged behaviour.
     const defaultLocalHostname = 'pvtkrrx.local';
     const defaultLanPairRelayUrl = 'https://www.pvtkrrx.cc';
     let activeLocalHostname = defaultLocalHostname;
@@ -3945,7 +3948,7 @@
 
       const runbookLink = document.getElementById('providerRunbookLink');
       if (runbookLink) {
-        runbookLink.href = `/runbooks${runbookAnchor}`;
+        runbookLink.href = appPath(`/runbooks${runbookAnchor}`);
         runbookLink.textContent = `Open ${preset.label || 'provider'} Runbook`;
       }
 
@@ -3953,7 +3956,7 @@
       infoEl.appendChild(textNode);
 
       const link = document.createElement('a');
-      link.href = `/runbooks${runbookAnchor}`;
+      link.href = appPath(`/runbooks${runbookAnchor}`);
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.textContent = 'Open matching runbook';
@@ -4094,9 +4097,12 @@
         const url = new URL(currentOrigin);
         const normalizedHost = String(url.hostname || '').trim().toLowerCase();
         if (url.protocol === 'https:' || (url.protocol === 'http:' && normalizedHost === '127.0.0.1')) {
+          const basePath = typeof window.__PVTKRRX_BASE_PATH__ === 'string' ? window.__PVTKRRX_BASE_PATH__ : '';
           return {
             ok: true,
             origin: `${url.protocol}//${url.host}`,
+            // origin + PVTKRRX_BASE_PATH: where install links are redeemed.
+            baseUrl: `${url.protocol}//${url.host}${basePath}`,
             error: ''
           };
         }
@@ -6949,8 +6955,17 @@
       }
     }
 
+    function appPath(pathValue) {
+      return typeof window.pvtkrrxAppPath === 'function' ? window.pvtkrrxAppPath(pathValue) : pathValue;
+    }
+
     function getConfigTokenFromPath() {
-      const parts = window.location.pathname.split('/').filter(Boolean);
+      const basePath = typeof window.__PVTKRRX_BASE_PATH__ === 'string' ? window.__PVTKRRX_BASE_PATH__ : '';
+      let pathName = String(window.location.pathname || '');
+      if (basePath && (pathName === basePath || pathName.startsWith(basePath + '/'))) {
+        pathName = pathName.slice(basePath.length);
+      }
+      const parts = pathName.split('/').filter(Boolean);
       if (parts.length === 2 && parts[1] === 'configure') return parts[0];
       return null;
     }
@@ -7649,9 +7664,9 @@
               return setStatus('installStatus', 'err', installBase.error);
             }
 
-            const relayHost = new URL(installBase.origin).host;
-            const manifestUrl = installBase.origin + manifestPath;
-            const stremioUrl = 'stremio://' + relayHost + manifestPath;
+            const manifestUrl = (installBase.baseUrl || installBase.origin) + manifestPath;
+            const manifestUrlParts = new URL(manifestUrl);
+            const stremioUrl = 'stremio://' + manifestUrlParts.host + manifestUrlParts.pathname + manifestUrlParts.search;
             setPrivateLink('hostedManifest', manifestUrl);
             setPrivateLink('hostedStremio', stremioUrl);
 

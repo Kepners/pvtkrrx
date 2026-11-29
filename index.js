@@ -22,6 +22,7 @@ const { scheduleSportsCatalogPrewarm } = require('./src/utils/sportsCatalogPrewa
 const { handleDebridPlayback, handleDebridPlaybackHead, handleDebridTest } = require('./src/handlers/playbackDebrid')
 const { sendWaitingRoomHead, sendWaitingRoomVideo } = require('./src/handlers/waitingRoom')
 const { playbackContentTypeFor } = require('./src/utils/mediaLabels')
+const { applyBasePathToHtml } = require('./src/utils/basePath')
 
 // Legacy direct TheSportsDB paths (sports-image cache, 15-min autofill job,
 // /sports/image proxy, and the experimental internal SportsMeta handler) were
@@ -67,7 +68,7 @@ const {
   hydrateAccountLinkForConfig, resolveAccountUserForConfig,
   resolveSportsPosterEntitlementForConfig, applySportsPosterEntitlement,
   buildConfigReadback, resolveExistingConfigForBody,
-  getConfigIssues, getPublicBaseUrl, getPlaybackBaseUrl, loadConfigFromSourceToken,
+  getConfigIssues, getPublicBaseUrl, getPlaybackBaseUrl, getBasePath, withBasePath, loadConfigFromSourceToken,
   persistAccountHostedTakeoverConfig,
   ensureLanPairConfig, normalizeRetainedSecretFields, stripEphemeralConfigFields,
   // Pair helpers
@@ -592,6 +593,37 @@ function normalizeSportsPostersInterval(value) {
   return ''
 }
 
+// Sub-path hosting: same-origin links/fetches inside served HTML must carry
+// PVTKRRX_BASE_PATH. Only active when the variable is set; otherwise every
+// page is served exactly as before (express.static / res.sendFile).
+const basePathHtmlCache = new Map()
+function readBasePathHtml(filePath, basePath) {
+  const key = `${basePath}|${filePath}`
+  if (!basePathHtmlCache.has(key)) {
+    basePathHtmlCache.set(key, applyBasePathToHtml(fs.readFileSync(filePath, 'utf8'), basePath))
+  }
+  return basePathHtmlCache.get(key)
+}
+function sendPublicPage(res, filePath) {
+  const basePath = getBasePath()
+  if (!basePath) return res.sendFile(filePath)
+  try {
+    return res.type('html').send(readBasePathHtml(filePath, basePath))
+  } catch (_) {
+    return res.status(404).type('text/plain').send('Not found')
+  }
+}
+app.use((req, res, next) => {
+  const basePath = getBasePath()
+  if (!basePath || (req.method !== 'GET' && req.method !== 'HEAD')) return next()
+  const reqPath = req.path === '/' ? '/index.html' : String(req.path || '')
+  if (!/^\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.html$/i.test(reqPath)) return next()
+  const filePath = path.join(publicDir, reqPath.slice(1))
+  if (path.dirname(filePath) !== publicDir || !fs.existsSync(filePath)) return next()
+  setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
+  return sendPublicPage(res, filePath)
+})
+
 app.use(express.static(publicDir, {
   maxAge: '1d',
   setHeaders: (res, filePath) => {
@@ -606,7 +638,7 @@ app.use(express.static(publicDir, {
 
 app.get('/configure', (req, res) => {
   if (shouldRedirectHostedConfigure(req)) {
-    return res.redirect(302, '/#routes')
+    return res.redirect(302, withBasePath('/#routes'))
   }
   ensureCsrfCookie(req, res)
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
@@ -614,7 +646,7 @@ app.get('/configure', (req, res) => {
 })
 app.get('/:config/configure', (req, res) => {
   if (shouldRedirectHostedConfigure(req)) {
-    return res.redirect(302, '/#routes')
+    return res.redirect(302, withBasePath('/#routes'))
   }
   ensureCsrfCookie(req, res)
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
@@ -622,19 +654,19 @@ app.get('/:config/configure', (req, res) => {
 })
 app.get('/sports', (req, res) => {
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
-  res.sendFile(sportsPage)
+  sendPublicPage(res, sportsPage)
 })
 app.get('/clockrr', (req, res) => {
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
-  res.sendFile(clockrrPage)
+  sendPublicPage(res, clockrrPage)
 })
 app.get('/blog', (req, res) => {
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
-  res.sendFile(blogPage)
+  sendPublicPage(res, blogPage)
 })
 app.get('/faq', (req, res) => {
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
-  res.sendFile(faqPage)
+  sendPublicPage(res, faqPage)
 })
 app.post('/sports/billing/checkout', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
@@ -698,11 +730,11 @@ app.post('/sports/billing/checkout', async (req, res) => {
 })
 app.get('/runbooks', (req, res) => {
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
-  res.sendFile(runbooksPage)
+  sendPublicPage(res, runbooksPage)
 })
 app.get('/seedbox-runbooks', (req, res) => {
   setPublicCacheHeaders(res, 60, { sMaxAge: 900, staleWhileRevalidate: 86400 })
-  res.sendFile(runbooksPage)
+  sendPublicPage(res, runbooksPage)
 })
 app.get('/analytics-config.json', (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
@@ -791,7 +823,9 @@ function buildRuntimeAppConfig(req) {
     serverConfigConfigured: SELF_HOST_SERVER_MODE ? Boolean(loadLocalConfigFile()) : false,
     publicBaseUrl: getPublicBaseUrl(req),
     stremioLinkingAvailable: authSecretAvailable(),
-    desktopLocalOnly: parseBooleanLoose(process.env.PVTKRRX_DESKTOP_LOCAL_ONLY)
+    desktopLocalOnly: parseBooleanLoose(process.env.PVTKRRX_DESKTOP_LOCAL_ONLY),
+    // Only present when set, so the unset payload is unchanged.
+    ...(getBasePath() ? { basePath: getBasePath() } : {})
   }
 }
 
@@ -814,7 +848,7 @@ function sendConfigurePage(req, res) {
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive')
   res.setHeader('Cache-Control', 'no-store')
   res.type('html').send(
-    configPageTemplate
+    applyBasePathToHtml(configPageTemplate, getBasePath())
       .replace('</head>', `${runtimeHeadExtras}</head>`)
       .replace('<body>', `<body class="${runtimeBodyClass}">`)
   )
@@ -1705,7 +1739,7 @@ app.get('/health', (req, res) => {
   const wantsHtml = req.query?.format !== 'json' && accept.includes('text/html')
   if (wantsHtml) {
     setPublicCacheHeaders(res, 10, { sMaxAge: 60, staleWhileRevalidate: 60 })
-    return res.sendFile(healthPage)
+    return sendPublicPage(res, healthPage)
   }
   res.setHeader('Cache-Control', 'no-store')
   res.json({

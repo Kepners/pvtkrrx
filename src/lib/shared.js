@@ -49,6 +49,7 @@ const {
 const { createAuthToken, verifyAuthToken, parseBearerToken } = require('../utils/authToken')
 const { loadSecureJsonFile, saveSecureJsonFile } = require('../utils/secureJsonFile')
 const { buildMetaPlaceholder } = require('../utils/metaPlaceholder')
+const { readBasePathFromEnv, appendBasePath, prefixAppPath } = require('../utils/basePath')
 const {
   redactSensitiveText,
   createRedactingLogger,
@@ -906,10 +907,24 @@ function getClientIp(req) {
   return getTrustedProxyIp(req) || getSocketIp(req)
 }
 
+function hasReverseProxyHeaders(req) {
+  const headers = req?.headers || {}
+  return Boolean(
+    headers['x-forwarded-for'] ||
+    headers['x-forwarded-host'] ||
+    headers['x-real-ip'] ||
+    headers.forwarded
+  )
+}
+
 function isSameHostRequest(req) {
   if (IS_HOSTED_RELAY_RUNTIME) return false
   const clientIp = getSocketIp(req)
   if (!clientIp) return false
+  // Sub-path mode means a reverse proxy on this box forwards public traffic
+  // from loopback. A forwarded request is the internet, not the owner at the
+  // keyboard, so it must not inherit same-host admin rights.
+  if (getBasePath() && hasReverseProxyHeaders(req)) return false
   if (isLoopbackIp(clientIp)) return true
   try {
     return getLanIpv4Addresses().includes(clientIp)
@@ -1921,14 +1936,45 @@ function requireLocalQbitControl(req, res, next) {
   return res.status(403).json({ error: 'qBittorrent control route is local-only' })
 }
 
+// Sub-path hosting (PVTKRRX_BASE_PATH, e.g. "/pvtkrrx"): the app is reached
+// through a reverse proxy that STRIPS the prefix, so routes stay at root and
+// only emitted URLs carry it. Read per call; never applies to the hosted relay.
+// Empty string = no prefix = the behaviour before this existed.
+function getBasePath() {
+  if (IS_HOSTED_RELAY_RUNTIME) return ''
+  return readBasePathFromEnv(process.env)
+}
+
+// Prefix a same-origin absolute path ("/x") for redirects and page links.
+function withBasePath(pathValue) {
+  return prefixAppPath(getBasePath(), pathValue)
+}
+
+// The canonical brand host never gets a sub-path (Canonical Hostname Lock).
+function isCanonicalBrandOrigin(origin) {
+  const normalized = normalizeOrigin(origin)
+  return normalized === 'https://www.pvtkrrx.cc' || normalized === 'https://pvtkrrx.cc'
+}
+
 function getPublicBaseUrl(req) {
+  const basePath = getBasePath()
   const configured = parseUrlCandidate(process.env.PVTKRRX_PUBLIC_BASE_URL || '')
   if (configured && (configured.protocol === 'http:' || configured.protocol === 'https:')) {
-    return normalizeBaseUrl(configured.origin)
+    const configuredBase = normalizeBaseUrl(configured.origin)
+    if (!basePath || isCanonicalBrandOrigin(configuredBase)) return configuredBase
+    return appendBasePath(configuredBase, basePath)
   }
   const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
   const protocol = forwardedProto || req.protocol || 'http'
-  return `${protocol}://${req.get('host')}`
+  if (!basePath) {
+    return `${protocol}://${req.get('host')}`
+  }
+  // A sub-path only exists behind a proxy, and a stripping proxy usually
+  // rewrites Host to the upstream (127.0.0.1:PORT) — so the public host is in
+  // X-Forwarded-Host here.
+  const forwardedHost = String(req.headers?.['x-forwarded-host'] || '').split(',')[0].trim()
+  const host = forwardedHost || req.get('host') || ''
+  return appendBasePath(`${protocol}://${host}`, basePath)
 }
 
 function getRequestReachableBaseUrl(req) {
@@ -1938,7 +1984,7 @@ function getRequestReachableBaseUrl(req) {
   const forwardedHost = String(req.headers?.['x-forwarded-host'] || '').split(',')[0].trim()
   const host = forwardedHost || req.get('host') || ''
   if (!host) return ''
-  return normalizeBaseUrl(`${protocol}://${host}`)
+  return appendBasePath(normalizeBaseUrl(`${protocol}://${host}`), getBasePath())
 }
 
 // Playback/file BYTE-SERVING base — deliberately NOT the brand/manifest host.
@@ -1986,7 +2032,11 @@ function getPlaybackBaseUrl(req) {
     normalizeOrigin(configuredBase) === normalizeOrigin(publicBrandBase)
   )
   if (configuredBase && !configuredIsBrandHost) {
-    return configuredBase
+    // Same rule as getPublicBaseUrl: a configured own-host origin is reached
+    // through the same sub-path proxy, so it carries PVTKRRX_BASE_PATH.
+    return isCanonicalBrandOrigin(configuredBase)
+      ? configuredBase
+      : appendBasePath(configuredBase, getBasePath())
   }
   const requestBase = getRequestReachableBaseUrl(req)
   if (requestBase) return requestBase
@@ -3350,6 +3400,8 @@ module.exports = {
   requireLocalConfigReadback,
   requireLocalQbitControl,
   getPublicBaseUrl,
+  getBasePath,
+  withBasePath,
   getPlaybackBaseUrl,
   getConfigIssues,
   isLoopbackHost,
