@@ -1098,8 +1098,8 @@
             <td>Feral Hosting</td>
             <td class="ok">Yes</td>
             <td class="ok">Yes</td>
-            <td class="no">Not yet</td>
-            <td>No root/sudo/apt. qBittorrent and Prowlarr install with HTTPS addresses. Run PVTKRRX on your PC or own server, not on the slot.</td>
+            <td class="ok">Yes</td>
+            <td>No root/sudo/apt. qBittorrent and Prowlarr install with HTTPS addresses. PVTKRRX setup runs as your own user and serves at /pvtkrrx/ on your Feral address.</td>
           </tr>
           <tr>
             <td>RapidSeedbox Lean</td>
@@ -1266,9 +1266,9 @@ PORT=15000 npm run server:setup</code></pre>
       <div class="meta">
         <span class="badge">No Root/Sudo/Apt</span>
         <span class="badge">qBittorrent + Prowlarr on Feral</span>
-        <span class="badge">PVTKRRX on your PC or your own server</span>
+        <span class="badge">PVTKRRX on Feral, your PC or your own server</span>
       </div>
-      <p>On Feral, qBittorrent and Prowlarr run on your seedbox. PVTKRRX itself runs somewhere else: the Windows app on your PC, or the self-host server on a Linux VPS you control. Running PVTKRRX on the Feral slot itself is not supported yet. See the note at the end of this section.</p>
+      <p>On Feral, qBittorrent and Prowlarr run on your seedbox. PVTKRRX can run on the same Feral slot (Option A), or on your Windows PC or your own Linux server (Option B). Everyone does Step 1 first.</p>
 
       <h4>Step 1: Install qBittorrent and Prowlarr on Feral</h4>
       <ol>
@@ -1279,7 +1279,32 @@ PORT=15000 npm run server:setup</code></pre>
       </ol>
       <p class="note">Feral's install scripts give qBittorrent and Prowlarr their own HTTPS addresses, such as <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/qbittorrent/</code>. You do not need to set up proxypass for them.</p>
 
-      <h4>Step 2: Make finished downloads playable</h4>
+      <h4>Option A: Run PVTKRRX on your Feral slot</h4>
+      <p>Everything stays on Feral. PVTKRRX reads your downloads directly, so it can play while a torrent is still downloading, and you do not need the web folder from Option B. No admin access is needed. Run these over SSH.</p>
+      <ol>
+        <li>Install Node.js in your home folder:
+          <pre><code>mkdir -p ~/.local/node &amp;&amp; cd ~
+wget -q https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.gz
+tar xf node-v22.14.0-linux-x64.tar.gz --strip-components=1 -C ~/.local/node
+rm -f node-v22.14.0-linux-x64.tar.gz
+echo 'export PATH="$HOME/.local/node/bin:$PATH"' &gt;&gt; ~/.bashrc
+export PATH="$HOME/.local/node/bin:$PATH"
+node -v</code></pre>
+        </li>
+        <li>Download PVTKRRX and run setup:
+          <pre><code>mkdir -p ~/apps &amp;&amp; cd ~/apps
+git clone https://github.com/Kepners/pvtkrrx.git
+cd pvtkrrx &amp;&amp; npm ci --omit=dev
+npm run server:setup</code></pre>
+          Already downloaded PVTKRRX before? Update it instead: <code>cd ~/apps/pvtkrrx &amp;&amp; git pull &amp;&amp; npm ci --omit=dev &amp;&amp; npm run server:setup</code>
+        </li>
+        <li>Setup spots that it is on Feral. Press Enter to accept its suggested answers. It fills in qBittorrent for you. If it cannot find Prowlarr, paste the Prowlarr address and API key (Prowlarr → Settings → General). Answer <strong>yes</strong> when it asks to start PVTKRRX and to make it reachable through your Feral web server.</li>
+        <li>At the end setup prints <code>PVTKRRX IS RUNNING</code> and a configure link starting <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/pvtkrrx/</code>. Open that link, check your settings, click <strong>Save</strong>, then install the route manifest it gives you in Stremio.</li>
+      </ol>
+      <p class="note">PVTKRRX checks itself every 5 minutes and restarts if it has stopped, including after Feral restarts the server. Setup prints the command to check it and the command to stop it for good. If setup prints <code>PVTKRRX IS NOT RUNNING YET</code>, it also prints where its log is. Send us that log in Discord.</p>
+
+      <h4>Option B: Run PVTKRRX on your PC or your own server</h4>
+      <h4>B1: Make finished downloads playable</h4>
       <p>PVTKRRX plays finished downloads from a password-protected web folder on your slot. Run these over SSH, one at a time.</p>
       <ol>
         <li>Create the web folder and link your qBittorrent downloads into it:
@@ -1294,7 +1319,7 @@ chmod 600 ~/private/.htpasswd</code></pre>
           <pre><code>printf 'location /links {\n    auth_basic "Please log in";\n    auth_basic_user_file %s;\n}\n' "$HOME/private/.htpasswd" &gt; ~/.nginx/conf.d/000-default-server.d/links.conf
 /usr/sbin/nginx -s reload -c ~/.nginx/nginx.conf</code></pre>
         </li>
-        <li>Print the two values you need for Step 3:
+        <li>Print the two values you need for B2:
           <pre><code>echo "File Server URL:     https://$(whoami).$(hostname -f)/links/qbittorrent"
 echo "Path Mapping (From): $HOME/private/qbittorrent/data"</code></pre>
         </li>
@@ -1302,7 +1327,7 @@ echo "Path Mapping (From): $HOME/private/qbittorrent/data"</code></pre>
       </ol>
       <p class="note">Without the password step, anything in <code>links</code> is public. Do not skip it. Feral's own steps are in its <a href="https://www.feralhosting.com/wiki/slots/www/dl-via-http" target="_blank" rel="noopener noreferrer">download links</a> and <a href="https://www.feralhosting.com/wiki/slots/www/password-protect" target="_blank" rel="noopener noreferrer">password-protect</a> guides.</p>
 
-      <h4>Step 3: Connect PVTKRRX</h4>
+      <h4>B2: Connect PVTKRRX</h4>
       <ol>
         <li>Open the PVTKRRX configure page where PVTKRRX runs:
           <ul>
@@ -1319,21 +1344,16 @@ echo "Path Mapping (From): $HOME/private/qbittorrent/data"</code></pre>
           <tr><td>Prowlarr API Key</td><td>In Prowlarr → Settings → General</td></tr>
           <tr><td>qBittorrent URL</td><td>The address the qBittorrent install printed, usually <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/qbittorrent/</code></td></tr>
           <tr><td>qBittorrent Username/Password</td><td>The ones the qBittorrent install printed</td></tr>
-          <tr><td>File Server URL</td><td>The File Server URL from Step 2</td></tr>
-          <tr><td>File Server Auth</td><td><code>&lt;username&gt;:&lt;password&gt;</code> you made in Step 2</td></tr>
-          <tr><td>Path Mapping: From</td><td>The Path Mapping value from Step 2</td></tr>
+          <tr><td>File Server URL</td><td>The File Server URL from B1</td></tr>
+          <tr><td>File Server Auth</td><td><code>&lt;username&gt;:&lt;password&gt;</code> you made in B1</td></tr>
+          <tr><td>Path Mapping: From</td><td>The Path Mapping value from B1</td></tr>
           <tr><td>Path Mapping: To</td><td>Leave empty</td></tr>
         </tbody>
       </table>
       <ol start="3">
         <li>Click <strong>Test Connection</strong>, then <strong>Save</strong>, then install the generated route manifest in Stremio.</li>
       </ol>
-      <p class="note">What plays: finished downloads, streamed from your Feral links folder. Watching while a torrent is still downloading needs the files on the same machine as PVTKRRX, so it is not available with Feral. Check playback on each Stremio device you use.</p>
-
-      <details>
-        <summary>Why not run PVTKRRX on Feral itself?</summary>
-        <p>Two reasons, both on our side. Feral gives no admin access, and the PVTKRRX server installer needs admin access to start PVTKRRX and keep it running. Feral also serves apps from a sub-address such as <code>/pvtkrrx/</code>, and the PVTKRRX configure page does not work from a sub-address yet. Until both are fixed, keep qBittorrent and Prowlarr on Feral and run PVTKRRX on your PC or your own server.</p>
-      </details>
+      <p class="note">What plays with Option B: finished downloads, streamed from your Feral links folder. Watching while a torrent is still downloading needs the files on the same machine as PVTKRRX. That is Option A. Check playback on each Stremio device you use.</p>
     </section>
 
     <section id="rapid" class="panel">

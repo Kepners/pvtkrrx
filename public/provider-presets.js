@@ -284,12 +284,12 @@
     {
       id: "feral",
       label: "Feral Hosting",
-      badges: ["No root needed", "qBittorrent + Prowlarr on Feral", "PVTKRRX on your PC or own server"],
+      badges: ["No root needed", "qBittorrent + Prowlarr on Feral", "PVTKRRX on Feral, your PC or own server"],
       compatibility: {
         lan: "yes",
         remote: "yes",
-        direct: "no",
-        note: "Keep qBittorrent and Prowlarr on Feral and run PVTKRRX on your Windows PC or your own Linux server. Running PVTKRRX on the Feral slot itself is not supported yet."
+        direct: "yes",
+        note: "qBittorrent and Prowlarr run on Feral. PVTKRRX can run on the same slot (setup runs as your own user and serves at /pvtkrrx/), or on your Windows PC or your own Linux server."
       },
       route: {
         label: "Remote Seedbox or LAN Bridge",
@@ -330,11 +330,18 @@
         "Install the generated route manifest and check playback on a real Stremio device."
       ],
       directHost: {
-        supported: "no",
-        intro: "Not supported yet. Feral gives no admin access, so the PVTKRRX server installer cannot start or keep PVTKRRX running, and the configure page does not work from a Feral sub-address yet.",
-        commands: [],
+        supported: "yes",
+        intro: "Runs as your own user, no admin needed. Setup starts PVTKRRX, keeps it running with cron, and serves it at https://<username>.<server>.feralhosting.com/pvtkrrx/ through your Feral web server.",
+        commands: [
+          "# Install Node.js in your home folder first (see the Feral runbook, Option A)",
+          "mkdir -p ~/apps && cd ~/apps",
+          "git clone https://github.com/Kepners/pvtkrrx.git",
+          "cd pvtkrrx && npm ci --omit=dev",
+          "npm run server:setup"
+        ],
         steps: [
-          "Run PVTKRRX on your Windows PC or your own Linux server instead."
+          "Accept setup's suggested answers and say yes to starting PVTKRRX and to the Feral web server route.",
+          "Open the configure link setup prints, Save, and install the route manifest in Stremio."
         ]
       },
       docs: [
