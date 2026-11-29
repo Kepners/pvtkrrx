@@ -41,6 +41,7 @@
     "smoke:remote-seedbox-guard": "node scripts/smoke-remote-seedbox-guard.js",
     "smoke:selfhost": "node scripts/smoke-selfhost-server.js",
     "smoke:base-path": "node scripts/smoke-base-path.js",
+    "smoke:installer-noroot": "node scripts/smoke-installer-noroot.js",
     "smoke:lan-pair": "node scripts/smoke-lan-pair-flow.js",
     "smoke:pipeline": "node scripts/smoke-stream-pipeline.js",
     "smoke:stremio-link": "node scripts/smoke-stremio-link.js",
