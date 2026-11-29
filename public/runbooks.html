@@ -1098,8 +1098,8 @@
             <td>Feral Hosting</td>
             <td class="ok">Yes</td>
             <td class="ok">Yes</td>
-            <td class="warn">Conditional</td>
-            <td>No root/sudo/apt. User-space Node install works. HTTPS needs proxypass setup.</td>
+            <td class="no">Not yet</td>
+            <td>No root/sudo/apt. qBittorrent and Prowlarr install with HTTPS addresses. Run PVTKRRX on your PC or own server, not on the slot.</td>
           </tr>
           <tr>
             <td>RapidSeedbox Lean</td>
@@ -1265,41 +1265,74 @@ PORT=15000 npm run server:setup</code></pre>
       <h3>Feral Hosting Runbook</h3>
       <div class="meta">
         <span class="badge">No Root/Sudo/Apt</span>
-        <span class="badge">Best Mode: Remote Seedbox or LAN Bridge</span>
+        <span class="badge">qBittorrent + Prowlarr on Feral</span>
+        <span class="badge">PVTKRRX on your PC or your own server</span>
       </div>
-      <h4>Configure Page Fields</h4>
+      <p>On Feral, qBittorrent and Prowlarr run on your seedbox. PVTKRRX itself runs somewhere else: the Windows app on your PC, or the self-host server on a Linux VPS you control. Running PVTKRRX on the Feral slot itself is not supported yet. See the note at the end of this section.</p>
+
+      <h4>Step 1: Install qBittorrent and Prowlarr on Feral</h4>
       <ol>
-        <li>Install <strong>qBittorrent</strong> and <strong>Prowlarr</strong> from the Feral manager or via user-space install.</li>
-        <li>On your self-host server <code>/configure</code> page, select <strong>Remote Seedbox</strong> and pick <strong>Feral Hosting</strong> from the provider dropdown.</li>
-        <li>Fill in the connection fields:</li>
+        <li>SSH into your Feral slot and run the install command from Feral's <a href="https://www.feralhosting.com/wiki/software/qbittorrent" target="_blank" rel="noopener noreferrer">qBittorrent guide</a>. When it finishes it prints a web address, a username and a password. Save all three. This is your qBittorrent login, not your Feral account login.</li>
+        <li>Run the install command from Feral's <a href="https://www.feralhosting.com/wiki/software/prowlarr" target="_blank" rel="noopener noreferrer">Prowlarr guide</a>. Save the web address it prints.</li>
+        <li>Wait about five minutes. Feral starts both apps on a timer, so a <code>502</code> error in the first few minutes is normal.</li>
+        <li>Open Prowlarr and create its login straight away when it asks. Then add your trackers under <strong>Indexers</strong>.</li>
+      </ol>
+      <p class="note">Feral's install scripts give qBittorrent and Prowlarr their own HTTPS addresses, such as <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/qbittorrent/</code>. You do not need to set up proxypass for them.</p>
+
+      <h4>Step 2: Make finished downloads playable</h4>
+      <p>PVTKRRX plays finished downloads from a password-protected web folder on your slot. Run these over SSH, one at a time.</p>
+      <ol>
+        <li>Create the web folder and link your qBittorrent downloads into it:
+          <pre><code>mkdir -p ~/www/$(whoami).$(hostname -f)/public_html/links
+ln -s ~/private/qbittorrent/data/ ~/www/$(whoami).$(hostname -f)/public_html/links/qbittorrent</code></pre>
+        </li>
+        <li>Create a password for the folder. Pick any username; it asks you to type the password twice:
+          <pre><code>htpasswd -cm ~/private/.htpasswd &lt;pick-a-username&gt;
+chmod 600 ~/private/.htpasswd</code></pre>
+        </li>
+        <li>Turn the password on and reload Feral's web server:
+          <pre><code>printf 'location /links {\n    auth_basic "Please log in";\n    auth_basic_user_file %s;\n}\n' "$HOME/private/.htpasswd" &gt; ~/.nginx/conf.d/000-default-server.d/links.conf
+/usr/sbin/nginx -s reload -c ~/.nginx/nginx.conf</code></pre>
+        </li>
+        <li>Print the two values you need for Step 3:
+          <pre><code>echo "File Server URL:     https://$(whoami).$(hostname -f)/links/qbittorrent"
+echo "Path Mapping (From): $HOME/private/qbittorrent/data"</code></pre>
+        </li>
+        <li>Check it works: open the File Server URL in your browser. It should ask for the password you just made, then list your downloads.</li>
+      </ol>
+      <p class="note">Without the password step, anything in <code>links</code> is public. Do not skip it. Feral's own steps are in its <a href="https://www.feralhosting.com/wiki/slots/www/dl-via-http" target="_blank" rel="noopener noreferrer">download links</a> and <a href="https://www.feralhosting.com/wiki/slots/www/password-protect" target="_blank" rel="noopener noreferrer">password-protect</a> guides.</p>
+
+      <h4>Step 3: Connect PVTKRRX</h4>
+      <ol>
+        <li>Open the PVTKRRX configure page where PVTKRRX runs:
+          <ul>
+            <li><strong>Windows app:</strong> choose <strong>PC Local</strong> for that PC, or <strong>LAN Bridge</strong> for your TV, phone and other home devices.</li>
+            <li><strong>Your own Linux server:</strong> open its <code>/configure</code> page and choose <strong>Remote Seedbox</strong>.</li>
+          </ul>
+        </li>
+        <li>Pick <strong>Feral Hosting</strong> from the provider list, then fill in:</li>
       </ol>
       <table>
         <thead><tr><th>Field</th><th>Value</th></tr></thead>
         <tbody>
-          <tr><td>Prowlarr URL</td><td><code>https://&lt;username&gt;.feralhosting.com/prowlarr</code></td></tr>
-          <tr><td>Prowlarr API Key</td><td>Found in Prowlarr → Settings → General</td></tr>
-          <tr><td>qBittorrent URL</td><td><code>https://&lt;username&gt;.feralhosting.com/qbittorrent</code></td></tr>
-          <tr><td>qBit Username/Password</td><td>Your Feral login credentials</td></tr>
-          <tr><td>File Server URL</td><td><code>https://&lt;username&gt;.feralhosting.com</code></td></tr>
-          <tr><td>File Server Auth</td><td><code>user:password</code> (HTTP auth credentials)</td></tr>
-          <tr><td>Path Mapping</td><td><code>/media/</code> → <code>/</code> (auto-filled by preset — note: Feral uses <code>/media/</code> not <code>/home/</code>)</td></tr>
+          <tr><td>Prowlarr URL</td><td>The address the Prowlarr install printed, usually <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/prowlarr/</code></td></tr>
+          <tr><td>Prowlarr API Key</td><td>In Prowlarr → Settings → General</td></tr>
+          <tr><td>qBittorrent URL</td><td>The address the qBittorrent install printed, usually <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/qbittorrent/</code></td></tr>
+          <tr><td>qBittorrent Username/Password</td><td>The ones the qBittorrent install printed</td></tr>
+          <tr><td>File Server URL</td><td>The File Server URL from Step 2</td></tr>
+          <tr><td>File Server Auth</td><td><code>&lt;username&gt;:&lt;password&gt;</code> you made in Step 2</td></tr>
+          <tr><td>Path Mapping: From</td><td>The Path Mapping value from Step 2</td></tr>
+          <tr><td>Path Mapping: To</td><td>Leave empty</td></tr>
         </tbody>
       </table>
-      <ol start="4">
-        <li>Click <strong>Test Connection</strong>, then <strong>Save</strong>.</li>
+      <ol start="3">
+        <li>Click <strong>Test Connection</strong>, then <strong>Save</strong>, then install the generated route manifest in Stremio.</li>
       </ol>
-      <p class="note">Feral save paths start with <code>/media/</code> instead of <code>/home/</code>. The preset handles this automatically. If your apps are behind proxypass subpaths, use the exact subpath shown in the Feral wiki.</p>
+      <p class="note">What plays: finished downloads, streamed from your Feral links folder. Watching while a torrent is still downloading needs the files on the same machine as PVTKRRX, so it is not available with Feral. Check playback on each Stremio device you use.</p>
+
       <details>
-        <summary>Advanced: Host PVTKRRX directly on Feral</summary>
-        <pre><code>mkdir -p ~/bin &amp;&amp; cd
-wget -q https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.gz
-tar xf ~/node-v22.14.0-linux-x64.tar.gz --strip-components=1 -C ~/
-rm -f ~/node-v22.14.0-linux-x64.tar.gz
-mkdir -p ~/apps &amp;&amp; cd ~/apps
-git clone https://github.com/Kepners/pvtkrrx.git
-cd pvtkrrx &amp;&amp; npm ci --omit=dev
-PORT=15000 npm run server:setup</code></pre>
-        <p class="note">Configure proxypass for HTTPS and point setup at that final public origin. If proxypass only gives you a subpath route or a broken install URL, use LAN Bridge for stable addon URLs.</p>
+        <summary>Why not run PVTKRRX on Feral itself?</summary>
+        <p>Two reasons, both on our side. Feral gives no admin access, and the PVTKRRX server installer needs admin access to start PVTKRRX and keep it running. Feral also serves apps from a sub-address such as <code>/pvtkrrx/</code>, and the PVTKRRX configure page does not work from a sub-address yet. Until both are fixed, keep qBittorrent and Prowlarr on Feral and run PVTKRRX on your PC or your own server.</p>
       </details>
     </section>
 

@@ -284,72 +284,64 @@
     {
       id: "feral",
       label: "Feral Hosting",
-      badges: ["Proxypass matters", "User-space tooling", "Best fit: Remote Seedbox or LAN Bridge"],
+      badges: ["No root needed", "qBittorrent + Prowlarr on Feral", "PVTKRRX on your PC or own server"],
       compatibility: {
         lan: "yes",
         remote: "yes",
-        direct: "conditional",
-        note: "Feral can expose apps over HTTPS with proxypass, but direct hosting is still user-space and routing-dependent."
+        direct: "no",
+        note: "Keep qBittorrent and Prowlarr on Feral and run PVTKRRX on your Windows PC or your own Linux server. Running PVTKRRX on the Feral slot itself is not supported yet."
       },
       route: {
         label: "Remote Seedbox or LAN Bridge",
-        reason: "Feral works well once qBittorrent, Prowlarr, and file access are all behind HTTPS proxypass URLs. Direct hosting is optional and more manual."
+        reason: "Feral's install scripts give qBittorrent and Prowlarr their own HTTPS addresses. Finished downloads play from a password-protected links folder on your slot."
       },
       preset: {
-        from: "/media/",
-        to: "/",
-        qbitPlaceholder: "https://<server>.feralhosting.com/<username>/qbittorrent",
-        prowlarrPlaceholder: "https://<server>.feralhosting.com/<username>/prowlarr",
-        fileServerPlaceholder: "https://<server>.feralhosting.com/<username>/<files-path>",
-        note: "Hosted Remote Seedbox should use the HTTPS proxypass URLs, not the raw high-port Feral app URLs."
+        from: "",
+        to: "",
+        qbitPlaceholder: "https://<username>.<server>.feralhosting.com/qbittorrent/",
+        prowlarrPlaceholder: "https://<username>.<server>.feralhosting.com/prowlarr/",
+        fileServerPlaceholder: "https://<username>.<server>.feralhosting.com/links/qbittorrent",
+        note: "Use the addresses Feral's install scripts printed. Set Path Mapping: From to your qBittorrent download folder (run echo $HOME/private/qbittorrent/data over SSH) and leave To empty."
       },
       fields: [
         {
           label: "qBittorrent URL",
-          value: "https://<server>.feralhosting.com/<username>/qbittorrent",
-          detail: "Expose qBittorrent through Feral proxypass first, then use that HTTPS URL in PVTKRRX."
+          value: "https://<username>.<server>.feralhosting.com/qbittorrent/",
+          detail: "The address Feral's qBittorrent install printed. Use the username and password it printed too, not your Feral login."
         },
         {
           label: "Prowlarr URL",
-          value: "https://<server>.feralhosting.com/<username>/prowlarr",
-          detail: "Use the HTTPS proxypass URL for Prowlarr, not the raw internal port."
+          value: "https://<username>.<server>.feralhosting.com/prowlarr/",
+          detail: "The address Feral's Prowlarr install printed."
         },
         {
           label: "File Server URL",
-          value: "https://<server>.feralhosting.com/<username>/<published-path>",
-          detail: "Point this at the HTTPS path that can actually reach completed files under /media/."
+          value: "https://<username>.<server>.feralhosting.com/links/qbittorrent",
+          detail: "Your password-protected links folder, linked to ~/private/qbittorrent/data. See the Feral runbook, Step 2."
         }
       ],
-      pathMappingNote: "Feral usually needs /media/ -> /. If your HTTPS file path begins under a deeper subpath, change Path Mapping: To to that published subpath.",
-      authNote: "If the published file area is Basic Auth protected, add File Server Auth. Hosted auth behavior still needs testing on the Stremio client you use.",
+      pathMappingNote: "Set Path Mapping: From to the output of echo $HOME/private/qbittorrent/data on your slot. Leave Path Mapping: To empty.",
+      authNote: "Add File Server Auth as username:password for your links folder. Check playback on each Stremio device you use.",
       steps: [
-        "Select Feral Hosting in PVTKRRX /configure. That auto-fills /media/ -> /.",
-        "Expose qBittorrent and Prowlarr through Feral proxypass and paste those HTTPS URLs into PVTKRRX.",
-        "Paste the HTTPS file URL that maps back to the same /media/ tree qBittorrent saves into.",
-        "If the web files live below the root path, set Path Mapping: To to that published subpath.",
-        "Generate the Remote Seedbox URL and validate playback on a real client."
+        "Install qBittorrent and Prowlarr with Feral's install scripts and save the addresses and logins they print.",
+        "Link ~/private/qbittorrent/data into ~/www/<you>.<server>.feralhosting.com/public_html/links and password-protect the links folder.",
+        "Select Feral Hosting in PVTKRRX configure and paste the qBittorrent, Prowlarr and links addresses.",
+        "Set Path Mapping: From to your qBittorrent download folder and leave To empty.",
+        "Install the generated route manifest and check playback on a real Stremio device."
       ],
       directHost: {
-        supported: "conditional",
-        intro: "Advanced only. Install a current Node build in home space, then run PVTKRRX on a high port and proxypass it.",
-        commands: [
-          "# Follow the current Feral Node guide first",
-          "mkdir -p ~/apps",
-          "cd ~/apps",
-          "git clone https://github.com/Kepners/pvtkrrx.git",
-          "cd pvtkrrx",
-          "npm ci --omit=dev",
-          "PORT=<high-port> ENCRYPTION_SECRET=$(openssl rand -hex 32) nohup node index.js > pvtkrrx.log 2>&1 &"
-        ],
+        supported: "no",
+        intro: "Not supported yet. Feral gives no admin access, so the PVTKRRX server installer cannot start or keep PVTKRRX running, and the configure page does not work from a Feral sub-address yet.",
+        commands: [],
         steps: [
-          "Do not pin Feral setup to the ancient Node 12 tarball. Use the current Node guide instead.",
-          "Expose the addon itself through proxypass before treating it as a working Stremio endpoint."
+          "Run PVTKRRX on your Windows PC or your own Linux server instead."
         ]
       },
       docs: [
-        { label: "Generic Install", url: "https://www.feralhosting.com/wiki/slots/generic-install-guide" },
-        { label: "Node.js", url: "https://www.feralhosting.com/wiki/software/nodejs" },
-        { label: "Proxypass", url: "https://www.feralhosting.com/wiki/slots/proxypass" }
+        { label: "qBittorrent", url: "https://www.feralhosting.com/wiki/software/qbittorrent" },
+        { label: "Prowlarr", url: "https://www.feralhosting.com/wiki/software/prowlarr" },
+        { label: "Download Links", url: "https://www.feralhosting.com/wiki/slots/www/dl-via-http" },
+        { label: "Password Protect", url: "https://www.feralhosting.com/wiki/slots/www/password-protect" }
       ]
     },
     {

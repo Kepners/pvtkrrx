@@ -1213,8 +1213,14 @@ async function run() {
       console.log(`systemd service: ${serviceResult.serviceName}.service`)
       console.log(`Service unit: ${serviceResult.unitPath}`)
       console.log(`Service user: ${serviceResult.user}`)
-    } else if (process.platform === 'linux') {
-      console.log('Auto-boot: run `npm run server:install-service` later if you want systemd startup.')
+    } else {
+      console.log('')
+      console.log('PVTKRRX IS NOT RUNNING YET. No system service was installed, so nothing was started.')
+      console.log(`Start it yourself:  cd "${repoRoot}" && npm start`)
+      console.log('It stops when you log out unless you keep it running (for example with screen, tmux or a cron restart script).')
+      if (process.platform === 'linux') {
+        console.log('Auto-boot: run `npm run server:install-service` later if you have sudo and want systemd startup.')
+      }
     }
   } finally {
     rl.close()
