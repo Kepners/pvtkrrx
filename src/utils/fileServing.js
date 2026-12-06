@@ -1,5 +1,5 @@
 const path = require('path')
-const { hasAccessibleLocalFile } = require('./localStorageRoots')
+const { hasAccessibleLocalFile, stripQbitIncompleteSuffix } = require('./localStorageRoots')
 const { mapPath, mapAbsolutePath } = require('./pathMapper')
 const { settleWithTimeout } = require('./timeout')
 
@@ -130,7 +130,7 @@ function normalizeComparePath(value) {
 
 function resolveCurrentFilePath(torrent, fileName, options = {}) {
   const explicit = String(options.currentFilePath || '').trim()
-  if (explicit) return path.normalize(explicit)
+  if (explicit) return path.normalize(stripQbitIncompleteSuffix(explicit))
 
   const contentPath = String(torrent?.content_path || '').trim()
   const normalizedFileName = String(fileName || '').replace(/[\\/]+/g, '/').replace(/^\/+/, '')

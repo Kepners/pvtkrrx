@@ -723,9 +723,9 @@ async function run() {
       priorityCalls.slice(-2),
       [
         { ids: [1], priority: 0 },
-        { ids: [0], priority: 7 }
+        { ids: [0], priority: 6 }
       ],
-      'new tracker torrents should prioritize the selected video file and demote unrelated files'
+      'new tracker torrents should raise the selected video file to high (6, never 7: maximum breaks sequential order) and demote unrelated files'
     )
 
     const coldIncompleteResponse = await request(server.address().port, `/${configToken}/playback/${encodeURIComponent(incompletePlaybackToken)}`)
@@ -969,7 +969,7 @@ async function run() {
     assert.match(String(packedResponse.text || ''), /partial multi-volume archive/i)
     assert.deepEqual(priorityCalls.slice(-2), [
       { ids: [0], priority: 0 },
-      { ids: [1, 2], priority: 7 }
+      { ids: [1, 2], priority: 6 }
     ], 'packed playback should demote the sample clip and prioritize the archive bundle when priming archive-only torrents')
     assert.ok(
       !firstLastToggleCalls.includes(newQueuedHash),

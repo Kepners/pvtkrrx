@@ -22,6 +22,7 @@ const { scheduleSportsCatalogPrewarm } = require('./src/utils/sportsCatalogPrewa
 const { handleDebridPlayback, handleDebridPlaybackHead, handleDebridTest } = require('./src/handlers/playbackDebrid')
 const { sendWaitingRoomHead, sendWaitingRoomVideo } = require('./src/handlers/waitingRoom')
 const { playbackContentTypeFor } = require('./src/utils/mediaLabels')
+const { stripQbitIncompleteSuffix } = require('./src/utils/localStorageRoots')
 const { applyBasePathToHtml } = require('./src/utils/basePath')
 
 // Legacy direct TheSportsDB paths (sports-image cache, 15-min autofill job,
@@ -3012,7 +3013,7 @@ app.get('/:config/file/:info', withConfig, maybeLanPairRedirect('file'), async (
       }
     }
 
-    const contentType = playbackContentTypeFor(resolvedFilePath)
+    const contentType = playbackContentTypeFor(stripQbitIncompleteSuffix(resolvedFilePath))
     const range = requestedRangeHeader
     const initialRequest = isInitialPlaybackRequest
     const initialReady = () => Boolean(isComplete || isPlaybackReady(file, readableBytes))

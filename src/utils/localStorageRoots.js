@@ -97,28 +97,68 @@ function buildLocalFileCandidates(torrent, relPath, additionalStorageRoots = [])
   return candidates
 }
 
-function findExistingLocalFilePath(torrent, relPath, additionalStorageRoots = []) {
-  const candidates = buildLocalFileCandidates(torrent, relPath, additionalStorageRoots)
+// qBittorrent's "Append .!qB extension to incomplete files" option keeps a
+// downloading file on disk as `<name>.!qB`, while its API (content_path and
+// torrents/files) still reports `<name>`. qBittorrent renames the file when
+// the download finishes. Without this fallback a part-downloaded title cannot
+// be found, so playback waits for the whole download instead of starting
+// early. Real names are always tried first, so nothing changes when the
+// option is off.
+const QBIT_INCOMPLETE_SUFFIX = '.!qB'
+
+function stripQbitIncompleteSuffix(filePath) {
+  return String(filePath || '').replace(/\.!qB$/i, '')
+}
+
+function candidateExists(candidate) {
+  try {
+    return Boolean(candidate) && fs.existsSync(candidate)
+  } catch (err) {
+    console.warn('[storage] File existence check failed:', redactSensitiveText(err.message))
+    return false
+  }
+}
+
+function isDirectory(candidate) {
+  try {
+    return fs.statSync(candidate).isDirectory()
+  } catch (_) {
+    return false
+  }
+}
+
+function findIncompleteCandidate(candidates) {
   for (const candidate of candidates) {
-    try {
-      if (candidate && fs.existsSync(candidate)) return candidate
-    } catch (err) {
-      console.warn('[storage] File existence check failed:', redactSensitiveText(err.message))
+    if (!candidate) continue
+    const incomplete = `${candidate}${QBIT_INCOMPLETE_SUFFIX}`
+    if (candidateExists(incomplete)) return incomplete
+  }
+  return ''
+}
+
+function findFirstExistingCandidate(candidates) {
+  let found = ''
+  for (const candidate of candidates) {
+    if (candidateExists(candidate)) {
+      found = candidate
+      break
     }
   }
-  return candidates[0] || ''
+  // A real file always wins. A ".!qB" file is used only when no real file
+  // was found, or when the only match is a folder (a season pack's own
+  // folder exists while its episodes are still downloading as ".!qB").
+  if (found && !isDirectory(found)) return found
+  return findIncompleteCandidate(candidates) || found
+}
+
+function findExistingLocalFilePath(torrent, relPath, additionalStorageRoots = []) {
+  const candidates = buildLocalFileCandidates(torrent, relPath, additionalStorageRoots)
+  return findFirstExistingCandidate(candidates) || candidates[0] || ''
 }
 
 function hasAccessibleLocalFile(torrent, relPath, additionalStorageRoots = []) {
   const candidates = buildLocalFileCandidates(torrent, relPath, additionalStorageRoots)
-  for (const candidate of candidates) {
-    try {
-      if (candidate && fs.existsSync(candidate)) return true
-    } catch (err) {
-      console.warn('[storage] File existence check failed:', redactSensitiveText(err.message))
-    }
-  }
-  return false
+  return Boolean(findFirstExistingCandidate(candidates))
 }
 
 module.exports = {
@@ -126,5 +166,7 @@ module.exports = {
   normalizeLocalStorageRoots,
   buildLocalFileCandidates,
   findExistingLocalFilePath,
-  hasAccessibleLocalFile
+  hasAccessibleLocalFile,
+  stripQbitIncompleteSuffix,
+  QBIT_INCOMPLETE_SUFFIX
 }

@@ -53,6 +53,7 @@
     "smoke:provider-discovery": "node scripts/smoke-provider-discovery.js",
     "smoke:prowlarr-search": "node scripts/smoke-prowlarr-search.js",
     "smoke:qbit-login": "node scripts/smoke-qbit-login.js",
+    "smoke:qbit-incomplete-ext": "node scripts/smoke-qbit-incomplete-ext.js",
     "smoke:debrid": "node scripts/smoke-debrid.js",
     "smoke:rd-sanitizer": "node scripts/smoke-rd-sanitizer.js",
     "smoke:debrid-config": "node scripts/smoke-debrid-config.js",

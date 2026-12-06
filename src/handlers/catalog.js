@@ -18,7 +18,7 @@ const {
   setSportsAvailabilityAnchor,
   setSportsAvailabilityCanonicalAnchor
 } = require('../utils/sportsAvailabilityStore')
-const { findExistingLocalFilePath } = require('../utils/localStorageRoots')
+const { findExistingLocalFilePath, stripQbitIncompleteSuffix } = require('../utils/localStorageRoots')
 const { findExtractedArchiveVideoPath, ensurePackedArchiveExtracted } = require('../utils/archiveExtraction')
 const {
   SPORTS_META_RESOLUTION_STATUS,
@@ -1673,7 +1673,11 @@ async function libraryCatalog(config, extra) {
       const files = await qbit.files(t.hash)
       const videoFile = findVideoFile(files)
       if (videoFile?.name) {
-        directVideoFilePath = findExistingLocalFilePath(t, videoFile.name, config.additionalStorageRoots)
+        // Keep the finished name in the catalog id: a ".!qB" in-progress path
+        // stops existing the moment qBittorrent renames it.
+        directVideoFilePath = stripQbitIncompleteSuffix(
+          findExistingLocalFilePath(t, videoFile.name, config.additionalStorageRoots)
+        )
       } else {
         directVideoFilePath = findExtractedArchiveVideoPath(t)
         if (!directVideoFilePath) {

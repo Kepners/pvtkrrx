@@ -36,7 +36,7 @@ const { findVideoFile, hasPackedArchiveFiles, isSampleVideoName, isArchiveFileNa
 const { findExtractedArchiveVideoPath, ensurePackedArchiveExtracted } = require('../utils/archiveExtraction')
 const { buildPlaybackFileUrl, resolvePreferredPlaybackFileUrl } = require('../utils/fileServing')
 const { normalizeDriveLibraryRoot } = require('../utils/driveLibrary')
-const { normalizeLocalStorageRoots, findExistingLocalFilePath } = require('../utils/localStorageRoots')
+const { normalizeLocalStorageRoots, findExistingLocalFilePath, stripQbitIncompleteSuffix } = require('../utils/localStorageRoots')
 const { PairStore } = require('../utils/pairStore')
 const { StremioLinkStore } = require('../utils/stremioLinkStore')
 const { RateLimiter } = require('../utils/rateLimiter')
@@ -137,6 +137,9 @@ const STREAM_FOLLOW_REANNOUNCE_AFTER_MS = Math.max(
   0,
   parseInt(process.env.STREAM_FOLLOW_REANNOUNCE_AFTER_MS || '15000', 10) || 15000
 )
+// qBittorrent file priority for the file being played: 6 = "high". Never 7:
+// see primeTorrentForStreaming for why maximum priority breaks sequential order.
+const STREAM_ACTIVE_FILE_PRIORITY = 6
 const STREAM_PRIORITIZE_LAST_PIECES = String(
   process.env.STREAM_PRIORITIZE_LAST_PIECES ||
   'false'
@@ -2576,7 +2579,9 @@ function normalizeTorrentPath(relPath) {
 }
 
 function findTorrentFileByPath(files, relPath) {
-  const target = normalizeTorrentPath(relPath).toLowerCase()
+  // A path hint can carry qBittorrent's ".!qB" in-progress suffix; the torrent's
+  // own file list never does.
+  const target = normalizeTorrentPath(stripQbitIncompleteSuffix(relPath)).toLowerCase()
   if (!target) return null
 
   const direct = files.find(f => normalizeTorrentPath(f.name).toLowerCase() === target)
@@ -2801,7 +2806,13 @@ async function primeTorrentForStreaming(qbit, torrent, videoFile, allFiles = nul
       if (otherFileIds.length > 0) {
         await qbit.setFilePriority(hash, otherFileIds, 0)
       }
-      await qbit.setFilePriority(hash, activeIds, 7)
+      // 6 ("high"), never 7 ("maximum"). libtorrent picks maximum-priority
+      // pieces as urgent, in scattered order, BEFORE it applies sequential
+      // order, so a whole file at 7 silently cancels "download in order" and
+      // the start of the film arrives last. Proven on real qBittorrent 5.3.1:
+      // at 7 the unbroken start stayed at 9 pieces for 27s; at 6 it reached
+      // 175. Other files are already at 0, so 6 loses nothing.
+      await qbit.setFilePriority(hash, activeIds, STREAM_ACTIVE_FILE_PRIORITY)
     } catch (err) {
       console.warn(`[streaming-prime] file priority failed ${hash.slice(0, 8)}: ${err.message}`)
     }
