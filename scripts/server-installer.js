@@ -7,6 +7,10 @@ const { execFileSync, spawnSync } = require('child_process')
 const readline = require('node:readline/promises')
 const { stdin: input, stdout: output } = require('node:process')
 
+// Setup has to show the owner where the log, keep-alive script and config
+// live, so it keeps file paths visible. Secrets are still hidden. This runs
+// before the app's code loads, which would otherwise hide every path.
+require('../src/utils/logRedaction').installConsoleRedaction(console, { keepPaths: true })
 const { loadSecureJsonFile, saveSecureJsonFile } = require('../src/utils/secureJsonFile')
 const { ensureServerAdminToken } = require('../src/utils/serverAdminToken')
 const { normalizeBasePath } = require('../src/utils/basePath')

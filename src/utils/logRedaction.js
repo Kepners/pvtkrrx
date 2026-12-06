@@ -62,7 +62,9 @@ function shouldRedactUnixPath(candidate) {
   return segments.length > 1 && /\.[A-Za-z0-9]{1,12}$/.test(last)
 }
 
-function redactSensitiveText(input) {
+// options.keepPaths leaves file paths visible. Only setup uses it: it runs in
+// the owner's own terminal and has to show where the log and scripts are.
+function redactSensitiveText(input, options = {}) {
   const text = String(input ?? '')
   if (!text) return text
 
@@ -74,8 +76,18 @@ function redactSensitiveText(input) {
     return placeholder
   })
 
-  next = next
-    .replace(/\bmagnet:\?[^\s"'<>]+/gi, '[redacted-magnet]')
+  next = next.replace(/\bmagnet:\?[^\s"'<>]+/gi, '[redacted-magnet]')
+  if (!options.keepPaths) next = redactFilePaths(next)
+  next = next.replace(SECRET_FIELD_PATTERN, '$1=[redacted]')
+
+  return safeUrls.reduce((acc, value, index) => {
+    const placeholder = `${URL_PLACEHOLDER_PREFIX}${index}_`
+    return acc.replaceAll(placeholder, value)
+  }, next)
+}
+
+function redactFilePaths(text) {
+  return text
     .replace(WINDOWS_FILE_PATH_PATTERN, '[redacted-path]')
     .replace(UNIX_FILE_PATH_PATTERN, (match, prefix) => `${prefix}[redacted-path]`)
     .replace(/(?:[A-Za-z]:\\|\\\\)[^\s"'<>]+/g, '[redacted-path]')
@@ -84,29 +96,23 @@ function redactSensitiveText(input) {
       const candidate = prefix ? match.slice(1) : match
       return shouldRedactUnixPath(candidate) ? `${prefix}[redacted-path]` : match
     })
-    .replace(SECRET_FIELD_PATTERN, '$1=[redacted]')
-
-  return safeUrls.reduce((acc, value, index) => {
-    const placeholder = `${URL_PLACEHOLDER_PREFIX}${index}_`
-    return acc.replaceAll(placeholder, value)
-  }, next)
 }
 
 function isRedactableObject(value) {
   return Boolean(value) && typeof value === 'object'
 }
 
-function redactSensitiveValue(value, keyName = '', seen = new WeakSet()) {
+function redactSensitiveValue(value, keyName = '', seen = new WeakSet(), options = {}) {
   if (typeof value === 'string') {
     if (SECRET_OBJECT_KEY_PATTERN.test(String(keyName || ''))) return '[redacted]'
-    return redactSensitiveText(value)
+    return redactSensitiveText(value, options)
   }
   if (value instanceof Error) {
-    const clone = new Error(redactSensitiveText(value.message))
+    const clone = new Error(redactSensitiveText(value.message, options))
     clone.name = value.name
-    if (value.stack) clone.stack = redactSensitiveText(value.stack)
+    if (value.stack) clone.stack = redactSensitiveText(value.stack, options)
     for (const [entryKey, entryValue] of Object.entries(value)) {
-      clone[entryKey] = redactSensitiveValue(entryValue, entryKey, seen)
+      clone[entryKey] = redactSensitiveValue(entryValue, entryKey, seen, options)
     }
     return clone
   }
@@ -115,7 +121,7 @@ function redactSensitiveValue(value, keyName = '', seen = new WeakSet()) {
 
   if (Array.isArray(value)) {
     seen.add(value)
-    const out = value.map((entry) => redactSensitiveValue(entry, keyName, seen))
+    const out = value.map((entry) => redactSensitiveValue(entry, keyName, seen, options))
     seen.delete(value)
     return out
   }
@@ -125,7 +131,7 @@ function redactSensitiveValue(value, keyName = '', seen = new WeakSet()) {
   }
 
   if (Buffer.isBuffer(value)) {
-    return redactSensitiveText(value.toString('utf8'))
+    return redactSensitiveText(value.toString('utf8'), options)
   }
 
   if (value instanceof Date || value instanceof RegExp) return value
@@ -137,14 +143,14 @@ function redactSensitiveValue(value, keyName = '', seen = new WeakSet()) {
       out[entryKey] = '[redacted]'
       continue
     }
-    out[entryKey] = redactSensitiveValue(entryValue, entryKey, seen)
+    out[entryKey] = redactSensitiveValue(entryValue, entryKey, seen, options)
   }
   seen.delete(value)
   return out
 }
 
-function redactSensitiveArgs(args) {
-  return (Array.isArray(args) ? args : []).map((value) => redactSensitiveValue(value))
+function redactSensitiveArgs(args, options = {}) {
+  return (Array.isArray(args) ? args : []).map((value) => redactSensitiveValue(value, '', new WeakSet(), options))
 }
 
 function createRedactingLogger(logger = console) {
@@ -157,14 +163,15 @@ function createRedactingLogger(logger = console) {
   return wrapped
 }
 
-function installConsoleRedaction(targetConsole = console) {
+// The first call wins: later calls see it is installed and leave it alone.
+function installConsoleRedaction(targetConsole = console, options = {}) {
   if (!targetConsole || targetConsole[REDACTION_INSTALLED]) return targetConsole
 
   const originals = {}
   for (const level of ['log', 'info', 'warn', 'error']) {
     if (typeof targetConsole[level] !== 'function') continue
     originals[level] = targetConsole[level].bind(targetConsole)
-    targetConsole[level] = (...args) => originals[level](...redactSensitiveArgs(args))
+    targetConsole[level] = (...args) => originals[level](...redactSensitiveArgs(args, options))
   }
 
   Object.defineProperty(targetConsole, REDACTION_INSTALLED, {

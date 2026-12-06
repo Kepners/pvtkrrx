@@ -1282,14 +1282,15 @@ PORT=15000 npm run server:setup</code></pre>
       <h4>Option A: Run PVTKRRX on your Feral slot</h4>
       <p>Everything stays on Feral. PVTKRRX reads your downloads directly, so it can play while a torrent is still downloading, and you do not need the web folder from Option B. No admin access is needed. Run these over SSH.</p>
       <ol>
-        <li>Install Node.js in your home folder:
-          <pre><code>mkdir -p ~/.local/node &amp;&amp; cd ~
-wget -q https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.gz
-tar xf node-v22.14.0-linux-x64.tar.gz --strip-components=1 -C ~/.local/node
-rm -f node-v22.14.0-linux-x64.tar.gz
-echo 'export PATH="$HOME/.local/node/bin:$PATH"' &gt;&gt; ~/.bashrc
+        <li>Install Node.js in your home folder. Feral's Linux is too old for the standard Node.js download, so this uses the Node.js project's build for older Linux:
+          <pre><code>rm -rf ~/.local/node &amp;&amp; mkdir -p ~/.local/node &amp;&amp; cd ~
+wget -q https://unofficial-builds.nodejs.org/download/release/v22.23.5/node-v22.23.5-linux-x64-glibc-217.tar.gz
+tar xf node-v22.23.5-linux-x64-glibc-217.tar.gz --strip-components=1 -C ~/.local/node
+rm -f node-v22.23.5-linux-x64-glibc-217.tar.gz
+grep -q '.local/node/bin' ~/.bashrc || echo 'export PATH="$HOME/.local/node/bin:$PATH"' &gt;&gt; ~/.bashrc
 export PATH="$HOME/.local/node/bin:$PATH"
 node -v</code></pre>
+          <code>node -v</code> should print <code>v22.23.5</code>. If it prints <code>GLIBC</code> errors instead, you still have the standard download: run this step again.
         </li>
         <li>Download PVTKRRX and run setup:
           <pre><code>mkdir -p ~/apps &amp;&amp; cd ~/apps
@@ -1302,6 +1303,7 @@ npm run server:setup</code></pre>
         <li>At the end setup prints <code>PVTKRRX IS RUNNING</code> and a configure link starting <code>https://&lt;username&gt;.&lt;server&gt;.feralhosting.com/pvtkrrx/</code>. Open that link, check your settings, click <strong>Save</strong>, then install the route manifest it gives you in Stremio.</li>
       </ol>
       <p class="note">PVTKRRX checks itself every 5 minutes and restarts if it has stopped, including after Feral restarts the server. Setup prints the command to check it and the command to stop it for good. If setup prints <code>PVTKRRX IS NOT RUNNING YET</code>, it also prints where its log is. Send us that log in Discord.</p>
+      <p class="note">Sports poster images do not show when PVTKRRX runs on Feral. The image library needs a newer Linux than Feral has. Movies and TV work as normal.</p>
 
       <h4>Option B: Run PVTKRRX on your PC or your own server</h4>
       <h4>B1: Make finished downloads playable</h4>

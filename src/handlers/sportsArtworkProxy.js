@@ -1,4 +1,4 @@
-const sharp = require('sharp')
+const sharp = require('../utils/sharpLoader').loadSharp()
 // Pin sharp/libvips to 1 thread per render so libuv can dispatch many small
 // poster renders in parallel via UV_THREADPOOL_SIZE instead of 4 renders
 // fighting for all cores. Stremio catalog cold-loads request 30-50 posters at

@@ -10,6 +10,9 @@
 //   3. Without either, a plain self-host server behaves as before.
 //   4. The installer refuses a web-address path it cannot serve, writes the
 //      keep-alive so it only sees this user's processes, and keeps .env owner-only.
+//   5. No hourly background sports searches unless the owner asks.
+//   6. On old Linux, sharp is never loaded (it would crash the whole app).
+//   7. Setup prints real file paths but still hides secrets.
 'use strict'
 
 const assert = require('node:assert/strict')
@@ -122,6 +125,30 @@ async function main() {
   const optedIn = await scheduleSportsCatalogPrewarm(prowlarrConfig, quietLogger, 'smoke-boot', { delayMs: 3600000, intervalMs: 0 })
   assert.equal(optedIn?.scheduled, true, 'owner can still switch sports prewarm on')
   delete process.env.PVTKRRX_SPORTS_PREWARM
+
+  // 6. Old Linux (Feral runs glibc 2.24): sharp must not be loaded, because it
+  //    segfaults the whole app with an empty log. PVTKRRX runs without posters.
+  const sharpLoader = require('../src/utils/sharpLoader')
+  assert.match(sharpLoader.sharpBlockedReason('2.24'), /glibc 2\.24/, 'glibc 2.24 must block sharp')
+  assert.match(sharpLoader.sharpBlockedReason('2.9'), /glibc 2\.9/, 'version compare is numeric, not text')
+  assert.equal(sharpLoader.sharpBlockedReason('2.26'), '', 'glibc 2.26 can load sharp')
+  assert.equal(sharpLoader.sharpBlockedReason('2.31'), '', 'newer glibc can load sharp')
+  assert.equal(sharpLoader.sharpBlockedReason(''), '', 'non-Linux or musl is left to sharp itself')
+  const artworkSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'handlers', 'sportsArtworkProxy.js'), 'utf8')
+  assert.doesNotMatch(artworkSource, /require\(['"]sharp['"]\)/, 'sharp is only ever loaded through sharpLoader')
+
+  // 7. Setup shows real file paths (the log, the keep-alive script) and still
+  //    hides secrets, even after the app's own code has loaded.
+  const { spawnSync } = require('node:child_process')
+  const probe = spawnSync(process.execPath, ['-e', [
+    "require('./scripts/server-installer')",
+    "require('./src/lib/shared')",
+    "console.log('Log: /media/sdk1/home/bob/apps/pvtkrrx/data/pvtkrrx/pvtkrrx.log')",
+    "console.log('Prowlarr: http://seedbox.example.com:9696/api?apikey=s3cretkey')"
+  ].join(';')], { cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env } })
+  assert.equal(probe.status, 0, `setup console probe failed: ${probe.stderr}`)
+  assert.match(probe.stdout, /Log: \/media\/sdk1\/home\/bob\/apps\/pvtkrrx\/data\/pvtkrrx\/pvtkrrx\.log/, 'setup must print the real log path')
+  assert.doesNotMatch(probe.stdout, /s3cretkey/, 'setup must still hide secrets')
 
   console.log('Smoke shared-host guard passed')
 }
