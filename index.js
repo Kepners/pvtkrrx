@@ -398,6 +398,7 @@ async function shutdownLocalServers(state, reason = 'shutdown', options = {}) {
 
   const closePromise = Promise.all([
     closeServer(state.httpServer, 'HTTP server', logger),
+    closeServer(state.extraHttpServer, 'HTTP server (web server address)', logger),
     closeServer(state.httpsServer, 'HTTPS server', logger)
   ])
 
@@ -3628,6 +3629,22 @@ function startLocalServers(options = {}) {
     logger.error('HTTP server failed to start:', err.message)
     if (exitOnHttpError) process.exit(1)
   })
+
+  // Feral Hosting only: its web server cannot see this account's 127.0.0.1
+  // and reaches account apps at 10.0.0.1. Setup sets this on Feral alone, so
+  // PVTKRRX answers there too and nothing changes anywhere else.
+  const extraListenHost = String(process.env.PVTKRRX_EXTRA_LISTEN_HOST || '').trim()
+  if (extraListenHost && extraListenHost !== listenHost) {
+    const extraHttpServer = http.createServer(app)
+    state.extraHttpServer = extraHttpServer
+    trackServerSockets(extraHttpServer, state.httpSockets)
+    extraHttpServer.on('error', (err) => {
+      logger.error(`HTTP on ${extraListenHost} failed to start:`, err.message)
+    })
+    extraHttpServer.listen(port, extraListenHost, () => {
+      logger.log(`PVTKRRX HTTP  → also on http://${extraListenHost}:${port} for the web server`)
+    })
+  }
   httpServer.on('close', () => {
     try {
       if (lanAlias && typeof lanAlias.stop === 'function') lanAlias.stop()

@@ -13,6 +13,7 @@
 //   5. No hourly background sports searches unless the owner asks.
 //   6. On old Linux, sharp is never loaded (it would crash the whole app).
 //   7. Setup prints real file paths but still hides secrets.
+//   8. On Feral only, PVTKRRX also listens on 10.0.0.1, where Feral's web server can reach it.
 'use strict'
 
 const assert = require('node:assert/strict')
@@ -149,6 +150,19 @@ async function main() {
   assert.equal(probe.status, 0, `setup console probe failed: ${probe.stderr}`)
   assert.match(probe.stdout, /Log: \/media\/sdk1\/home\/bob\/apps\/pvtkrrx\/data\/pvtkrrx\/pvtkrrx\.log/, 'setup must print the real log path')
   assert.doesNotMatch(probe.stdout, /s3cretkey/, 'setup must still hide secrets')
+
+  // 8. Feral's web server cannot see the account's 127.0.0.1 and reaches
+  //    account apps at 10.0.0.1. On Feral only, PVTKRRX also listens there and
+  //    the nginx route points there. Nothing changes on any other server.
+  const feralLoopback = () => ({ lo: [{ address: '127.0.0.1' }, { address: '10.0.0.1' }] })
+  const plainLoopback = () => ({ lo: [{ address: '127.0.0.1' }] })
+  assert.deepEqual(installer.buildFeralEnvUpdates(true, {}, { networkInterfaces: feralLoopback }), { PVTKRRX_EXTRA_LISTEN_HOST: '10.0.0.1' }, 'Feral: listen on 10.0.0.1 too')
+  assert.deepEqual(installer.buildFeralEnvUpdates(false, {}), {}, 'non-Feral server: no new setting at all')
+  assert.deepEqual(installer.buildFeralEnvUpdates(false, { PVTKRRX_EXTRA_LISTEN_HOST: '10.0.0.1' }), { PVTKRRX_EXTRA_LISTEN_HOST: '' }, 'moved off Feral: stale setting cleared')
+  assert.equal(noRoot.feralUpstreamHost({ networkInterfaces: plainLoopback }), '', 'no 10.0.0.1 on this server: no extra address')
+  assert.match(noRoot.buildFeralNginxConf(35014, '/pvtkrrx', noRoot.feralUpstreamHost({ networkInterfaces: feralLoopback })), /proxy_pass http:\/\/10\.0\.0\.1:35014\/;/, 'Feral nginx route points at 10.0.0.1')
+  assert.match(noRoot.buildFeralNginxConf(35014, '/pvtkrrx'), /proxy_pass http:\/\/127\.0\.0\.1:35014\/;/, 'without 10.0.0.1 the route stays on 127.0.0.1')
+  assert.match(indexSource, /PVTKRRX_EXTRA_LISTEN_HOST/, 'the app opens the extra listener only when the setting is present')
 
   console.log('Smoke shared-host guard passed')
 }

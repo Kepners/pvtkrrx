@@ -952,6 +952,16 @@ function buildProxyEnvUpdates(httpsMode, publicBaseUrl, existingEnv = {}) {
   return cleared
 }
 
+// Feral only: PVTKRRX also listens where Feral's web server can reach it
+// (10.0.0.1). Other servers never get this key, so nothing changes for them.
+function buildFeralEnvUpdates(isFeral, existingEnv = {}, deps = {}) {
+  if (isFeral) return { PVTKRRX_EXTRA_LISTEN_HOST: noRoot.feralUpstreamHost(deps) }
+  if (Object.prototype.hasOwnProperty.call(existingEnv, 'PVTKRRX_EXTRA_LISTEN_HOST')) {
+    return { PVTKRRX_EXTRA_LISTEN_HOST: '' }
+  }
+  return {}
+}
+
 function ensureOriginListed(originList, publicBaseUrl) {
   const origin = normalizeOrigin(publicBaseUrl)
   if (!origin) return originList
@@ -1011,7 +1021,7 @@ async function startUserModeRuntime(options = {}) {
     const home = os.homedir()
     // The nginx route must use the same path the app was told it lives under.
     const feralBasePath = basePathFromUrl(publicBaseUrl) || noRoot.FERAL_BASE_PATH
-    let plan = noRoot.planFeralNginxConf(home, httpPort, {}, feralBasePath)
+    let plan = noRoot.planFeralNginxConf(home, httpPort, {}, feralBasePath, noRoot.feralUpstreamHost())
     if (plan.action === 'conflict') {
       const overwrite = typeof confirmNginxOverwrite === 'function'
         ? await confirmNginxOverwrite(plan)
@@ -1410,7 +1420,8 @@ async function run() {
       PVTKRRX_ALLOWED_WEB_ORIGINS: allowedWebOrigins,
       PORT: String(httpPort),
       HTTPS_PORT: String(httpsPort),
-      ...proxyEnvUpdates
+      ...proxyEnvUpdates,
+      ...buildFeralEnvUpdates(feral.isFeral, mergedEnv)
     })
     Object.assign(process.env, proxyEnvUpdates)
 
@@ -1769,7 +1780,8 @@ async function runAuto() {
     PVTKRRX_ALLOWED_WEB_ORIGINS: allowedWebOrigins,
     PORT: String(httpPort),
     HTTPS_PORT: String(httpsPort),
-    ...proxyEnvUpdates
+    ...proxyEnvUpdates,
+    ...buildFeralEnvUpdates(feral.isFeral, mergedEnv)
   })
   Object.assign(process.env, proxyEnvUpdates)
 
@@ -1918,6 +1930,7 @@ if (require.main === module) {
 
 module.exports = {
   basePathFromUrl,
+  buildFeralEnvUpdates,
   buildProxyEnvUpdates,
   ensureOriginListed,
   httpsModeHasPublicUrl,

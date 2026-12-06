@@ -389,12 +389,29 @@ async function installUserKeepalive(options = {}, deps = {}) {
 
 // ─── Feral nginx ──────────────────────────────────────────────────
 
-function buildFeralNginxConf(port, basePath = FERAL_BASE_PATH) {
+// Feral's web server runs in each customer's own network space and cannot see
+// the 127.0.0.1 of the SSH account. It reaches apps started from the account,
+// like Feral's own qBittorrent, at 10.0.0.1: an address on the server's
+// internal loopback that the internet cannot reach.
+const FERAL_ACCOUNT_HOST = '10.0.0.1'
+
+// The address Feral's web server should use to reach PVTKRRX: 10.0.0.1 when
+// this server has it, as on Feral, else ''.
+function feralUpstreamHost(deps = {}) {
+  const interfaces = (deps.networkInterfaces || os.networkInterfaces)() || {}
+  const hasAccountHost = Object.values(interfaces).flat().some(
+    (entry) => entry && entry.address === FERAL_ACCOUNT_HOST
+  )
+  return hasAccountHost ? FERAL_ACCOUNT_HOST : ''
+}
+
+function buildFeralNginxConf(port, basePath = FERAL_BASE_PATH, upstreamHost = '') {
   const prefix = `/${String(basePath || FERAL_BASE_PATH).replace(/^\/+|\/+$/g, '')}/`
+  const host = upstreamHost || '127.0.0.1'
   return `# PVTKRRX — written by \`npm run server:setup\`.
-# Strips ${prefix} before passing to PVTKRRX on 127.0.0.1:${port}.
+# Strips ${prefix} before passing to PVTKRRX on ${host}:${port}.
 location ${prefix} {
-    proxy_pass http://127.0.0.1:${port}/;
+    proxy_pass http://${host}:${port}/;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Forwarded-Proto https;
@@ -409,11 +426,11 @@ location ${prefix} {
 
 // Returns { action: 'created' | 'unchanged' | 'conflict', path, existing }.
 // Never overwrites a different existing file unless `overwrite` is true.
-function planFeralNginxConf(home, port, deps = {}, basePath = FERAL_BASE_PATH) {
+function planFeralNginxConf(home, port, deps = {}, basePath = FERAL_BASE_PATH, upstreamHost = '') {
   const existsSync = deps.existsSync || fs.existsSync
   const readFileSync = deps.readFileSync || fs.readFileSync
   const confPath = path.join(feralNginxDir(home), `${FERAL_APP_NAME}.conf`)
-  const body = buildFeralNginxConf(port, basePath)
+  const body = buildFeralNginxConf(port, basePath, upstreamHost)
   if (!existsSync(confPath)) return { action: 'create', path: confPath, body }
   const existing = String(readFileSync(confPath, 'utf8'))
   if (existing === body) return { action: 'unchanged', path: confPath, body }
@@ -457,6 +474,7 @@ async function isPvtkrrxManifestResponse(response) {
 module.exports = {
   FERAL_APP_NAME,
   FERAL_BASE_PATH,
+  FERAL_ACCOUNT_HOST,
   FERAL_PORT_MAX,
   FERAL_PORT_MIN,
   KEEPALIVE_SCRIPT_NAME,
@@ -470,6 +488,7 @@ module.exports = {
   ensureCronEntry,
   feralNginxDir,
   feralQbitDefaultUrl,
+  feralUpstreamHost,
   installUserKeepalive,
   isPvtkrrxManifestResponse,
   mergeCrontab,
