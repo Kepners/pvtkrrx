@@ -106,19 +106,28 @@ class QBitClient {
       signal: AbortSignal.timeout(TIMEOUT_MS)
     })
 
+    // qBittorrent before 5.2 answers 200 "Ok." or "Fails.". From 5.2 it answers
+    // an empty 204 on success and 401 for a wrong username or password.
     if (!res.ok) {
+      if (res.status === 401) throw new Error('qBit login: invalid credentials')
       if (res.status === 403) throw new Error('qBit login rejected (403). Check username/password.')
       throw new Error(`qBit login HTTP ${res.status}`)
     }
 
-    const body = await res.text()
-    if (body.trim() !== 'Ok.') throw new Error('qBit login: invalid credentials')
+    const body = (await res.text()).trim()
+    if (body !== 'Ok.' && body !== '') throw new Error('qBit login: invalid credentials')
 
-    const setCookie = res.headers.get('set-cookie') || ''
-    const match = setCookie.match(/SID=([^;]+)/)
-    if (!match) throw new Error('qBit login: no SID cookie')
+    // Older qBittorrent names its session cookie SID; newer releases use
+    // QBT_SID_<port>. Keep whichever it sent, name and value, to send back.
+    const setCookies = typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : [res.headers.get('set-cookie') || '']
+    const sessionCookie = setCookies
+      .map((cookie) => String(cookie || '').split(';')[0].trim())
+      .find((pair) => /^(?:SID|QBT_SID_\d+)=./.test(pair))
+    if (!sessionCookie) throw new Error('qBit login: no session cookie')
 
-    this.sid = match[1]
+    this.sid = sessionCookie
     this.noAuth = false
     this.rememberSession()
     return this.sid
@@ -131,7 +140,7 @@ class QBitClient {
 
     const doFetch = async (withCookie) => {
       const headers = { ...(options.headers || {}) }
-      if (withCookie && this.sid) headers.Cookie = `SID=${this.sid}`
+      if (withCookie && this.sid) headers.Cookie = this.sid
       const res = await fetch(`${this.url}${path}`, {
         method,
         headers,
@@ -140,6 +149,9 @@ class QBitClient {
       })
       return res
     }
+
+    // qBittorrent says "not logged in" with 403, or 401 from 5.2 onward.
+    const needsLogin = (status) => status === 401 || status === 403
 
     // First attempt without auth when enabled
     if (this.noAuth) {
@@ -150,21 +162,21 @@ class QBitClient {
         this.rememberSession()
         return expect === 'text' ? res.text() : res.json()
       }
-      if (res.status !== 403) throw new Error(`qBit ${path} HTTP ${res.status}`)
+      if (!needsLogin(res.status)) throw new Error(`qBit ${path} HTTP ${res.status}`)
       this.noAuth = false
       this.rememberSession()
     }
 
     await this.login()
     let res = await doFetch(true)
-    if (res.status === 403) {
+    if (needsLogin(res.status)) {
       this.clearSession()
       try {
         await this.login(true)
         res = await doFetch(true)
       } catch (_) {}
     }
-    if (res.status === 403) {
+    if (needsLogin(res.status)) {
       // Retry without auth in case localhost auth is disabled but cookie flow failed.
       res = await doFetch(false)
       if (res.ok) {
