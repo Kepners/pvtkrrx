@@ -36,7 +36,14 @@ async function fetchTorrentPayload(link, options = {}) {
   })
 
   if (!response.ok) {
-    throw new Error(`tracker download HTTP ${response.status}`)
+    const err = new Error(`tracker download HTTP ${response.status}`)
+    err.status = Number(response.status || 0)
+    if (err.status === 429) {
+      err.code = 'TRACKER_RATE_LIMITED'
+      const retryAfter = Number.parseInt(String(response.headers?.get?.('retry-after') || ''), 10)
+      if (Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfterSeconds = retryAfter
+    }
+    throw err
   }
 
   const bytes = new Uint8Array(await response.arrayBuffer())
@@ -48,6 +55,96 @@ async function fetchTorrentPayload(link, options = {}) {
   )
 
   return { bytes, fileName }
+}
+
+// One play press used to download the same private-tracker .torrent up to three
+// times (Real-Debrid attempt, Premiumize attempt, qBit add), and Stremio retries
+// a failed play about six times — roughly 18 downloads in 15 seconds, which is
+// exactly what gets a private tracker to answer 429. This shares one download
+// per link for a short window, and remembers a 429 for a cooldown so retries do
+// not keep hammering the tracker. In memory only; keyed by a hash of the link so
+// the passkey in the URL is never held as a map key.
+const PAYLOAD_CACHE_TTL_MS = 10 * 60 * 1000
+const PAYLOAD_CACHE_MAX_ENTRIES = 16
+const PAYLOAD_CACHE_MAX_BYTES = 4 * 1024 * 1024
+const RATE_LIMIT_COOLDOWN_DEFAULT_MS = 60 * 1000
+const RATE_LIMIT_COOLDOWN_MAX_MS = 10 * 60 * 1000
+const payloadCache = new Map()
+
+function payloadCacheKey(link) {
+  return crypto.createHash('sha256').update(String(link || '').trim()).digest('hex')
+}
+
+function prunePayloadCache(now = Date.now()) {
+  for (const [key, entry] of payloadCache.entries()) {
+    if (!entry || (entry.expiresAt && entry.expiresAt <= now)) payloadCache.delete(key)
+  }
+  while (payloadCache.size > PAYLOAD_CACHE_MAX_ENTRIES) {
+    payloadCache.delete(payloadCache.keys().next().value)
+  }
+}
+
+function rateLimitedError(entry) {
+  const err = new Error('tracker download HTTP 429')
+  err.status = 429
+  err.code = 'TRACKER_RATE_LIMITED'
+  err.cached = true
+  err.retryAfterSeconds = Math.max(1, Math.ceil((entry.expiresAt - Date.now()) / 1000))
+  return err
+}
+
+async function fetchTorrentPayloadShared(link, options = {}) {
+  const target = String(link || '').trim()
+  if (!target) throw new Error('Empty tracker link')
+  const key = payloadCacheKey(target)
+  const now = Date.now()
+  prunePayloadCache(now)
+
+  const cached = payloadCache.get(key)
+  if (cached) {
+    if (cached.rateLimited) throw rateLimitedError(cached)
+    if (cached.payload) return cached.payload
+    if (cached.promise) return cached.promise
+  }
+
+  const entry = { expiresAt: 0, promise: null, payload: null, rateLimited: false }
+  entry.promise = (async () => {
+    try {
+      const payload = await fetchTorrentPayload(target, options)
+      entry.promise = null
+      // Only keep something that starts like a bencoded torrent: a 200 login page
+      // must not be replayed for ten minutes.
+      if (payload.bytes.length <= PAYLOAD_CACHE_MAX_BYTES && payload.bytes[0] === 0x64) {
+        entry.payload = payload
+        entry.expiresAt = Date.now() + PAYLOAD_CACHE_TTL_MS
+      } else {
+        payloadCache.delete(key)
+      }
+      return payload
+    } catch (err) {
+      entry.promise = null
+      if (Number(err?.status) === 429) {
+        const requested = Number(err.retryAfterSeconds || 0) * 1000
+        const cooldown = Math.min(RATE_LIMIT_COOLDOWN_MAX_MS, Math.max(RATE_LIMIT_COOLDOWN_DEFAULT_MS, requested))
+        entry.rateLimited = true
+        entry.expiresAt = Date.now() + cooldown
+        err.retryAfterSeconds = Math.ceil(cooldown / 1000)
+      } else {
+        payloadCache.delete(key)
+      }
+      throw err
+    }
+  })()
+  payloadCache.set(key, entry)
+  return entry.promise
+}
+
+function clearTorrentPayloadCache() {
+  payloadCache.clear()
+}
+
+function isTrackerRateLimitError(err) {
+  return Number(err?.status) === 429 || err?.code === 'TRACKER_RATE_LIMITED'
 }
 
 function decodeTorrentText(value) {
@@ -284,6 +381,9 @@ function validateTorrentPayload(bytes) {
 module.exports = {
   parseTorrentFileName,
   fetchTorrentPayload,
+  fetchTorrentPayloadShared,
+  clearTorrentPayloadCache,
+  isTrackerRateLimitError,
   listTorrentPayloadFiles,
   listTorrentPayloadTrackers,
   computeTorrentInfoHash,

@@ -8,7 +8,7 @@ const selfsigned = require('selfsigned')
 const express = require('express')
 const shared = require('./src/lib/shared')
 const { isCompletedTorrent } = require('./src/utils/torrentState')
-const { inspectTorrentPayload } = require('./src/utils/torrentPayload')
+const { inspectTorrentPayload, fetchTorrentPayloadShared, isTrackerRateLimitError } = require('./src/utils/torrentPayload')
 const { ensurePackedArchiveExtracted } = require('./src/utils/archiveExtraction')
 const {
   getQbitPostProcessScriptPath,
@@ -3258,6 +3258,11 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
     const targetPathHint = String(info.p || '')
     const trackerHost = extractTrackerHost(info.l)
     let trackedHash = String(info.h || extractInfoHashFromLink(info.l) || '').toLowerCase()
+    // True when trackedHash is the requested release's own hash (from the token,
+    // the magnet, or the downloaded .torrent). Only a hash guessed from the qBit
+    // list after an add may ever be dropped and re-guessed — an exact hash is
+    // never swapped for another torrent, or Stremio plays the wrong film.
+    let hashIsExact = Boolean(trackedHash)
     console.log(`[playback-route] hash=${trackedHash.slice(0, 8)} hasLink=${Boolean(info.l)}`)
     const qbit = new QBitClient(req.config.qbitUrl, req.config.qbitUsername, req.config.qbitPassword)
     const waitDeadline = Date.now() + STREAM_WAIT_TIMEOUT_MS
@@ -3318,7 +3323,7 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
 
     if (!trackedHash && info.l && !isMagnetLink(info.l)) {
       try {
-        trackerPayload = await fetchTorrentPayload(info.l)
+        trackerPayload = await fetchTorrentPayloadShared(info.l)
         trackerInspection = inspectTorrentPayload(trackerPayload.bytes)
         if (trackerInspection.legacyAviOnly) {
           return res.status(422).json({
@@ -3327,6 +3332,7 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
         }
         if (trackerInspection.infoHash) {
           trackedHash = String(trackerInspection.infoHash || '').toLowerCase()
+          hashIsExact = true
         }
       } catch (err) {
         console.warn(`[playback-route] tracker payload inspect failed: ${redactSensitiveText(err.message)}`)
@@ -3400,7 +3406,7 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
           })
         } else {
           if (!trackerPayload) {
-            trackerPayload = await fetchTorrentPayload(info.l)
+            trackerPayload = await fetchTorrentPayloadShared(info.l)
           }
           if (!trackerInspection) {
             trackerInspection = inspectTorrentPayload(trackerPayload.bytes)
@@ -3411,6 +3417,7 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
             }
             if (!trackedHash && trackerInspection.infoHash) {
               trackedHash = String(trackerInspection.infoHash || '').toLowerCase()
+              hashIsExact = true
             }
           }
           await qbit.addTorrentFile(trackerPayload.bytes, trackerPayload.fileName, {
@@ -3427,6 +3434,23 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
       } catch (addErr) {
         // qBit may reject duplicate/stale URLs; continue probing torrent list.
         console.warn(`[playback-route] add rejected: ${redactSensitiveText(addErr.message)}`)
+        // The tracker never sent the .torrent, so nothing reached qBit and this
+        // release is not in qBit (checked above). Say so now instead of waiting
+        // out the loop — and never fall back to some other torrent.
+        if (!trackerPayload && !isMagnetLink(info.l)) {
+          if (isTrackerRateLimitError(addErr)) {
+            const retryAfterSeconds = Math.max(1, Number(addErr.retryAfterSeconds || 60))
+            res.setHeader('Retry-After', String(retryAfterSeconds))
+            return res.status(503).json({
+              error: 'Tracker refused the download (rate limited) — try again in a minute',
+              retryAfterSeconds
+            })
+          }
+          return res.status(502).json({
+            error: 'Tracker download failed — the .torrent file could not be fetched',
+            detail: redactSensitiveText(addErr.message)
+          })
+        }
       }
     }
 
@@ -3459,6 +3483,9 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
       await sleep(STREAM_WAIT_INTERVAL_MS)
 
       if (!trackedHash) {
+        // Guessing is only safe against a real pre-add snapshot: without one,
+        // every torrent already in qBit looks "new".
+        if (!knownHashesBeforeAdd) continue
         const allTorrents = await qbit.torrents('all')
         const candidate = pickLikelyNewTorrent(allTorrents, knownHashesBeforeAdd, trackerHost)
         if (candidate?.hash) {
@@ -3471,7 +3498,9 @@ app.get('/:config/playback/:info', withConfig, maybeLanPairRedirect('playback'),
 
       const state = await loadTorrentPlaybackState(qbit, trackedHash, targetPathHint, req.config.additionalStorageRoots)
       if (!state?.torrent) {
-        trackedHash = ''
+        // Keep waiting for the requested release itself; only a guessed hash
+        // may be dropped and re-guessed.
+        if (!hashIsExact) trackedHash = ''
         continue
       }
       if (isQbitTorrentErrorState(state.torrent)) {

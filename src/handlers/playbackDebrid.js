@@ -4,7 +4,7 @@ const crypto = require('node:crypto')
 const { decodeDebridPlaybackToken, DEBRID_PROTOCOL_TORRENT, DEBRID_PROTOCOL_USENET } = require('../utils/opaqueState')
 const { getDebridProvider } = require('../clients/debrid/base')
 const { redactSensitiveText } = require('../utils/logRedaction')
-const { fetchTorrentPayload, validateTorrentPayload, inspectTorrentPayload } = require('../utils/torrentPayload')
+const { fetchTorrentPayloadShared, validateTorrentPayload, inspectTorrentPayload } = require('../utils/torrentPayload')
 const { sendWaitingRoomVideo } = require('./waitingRoom')
 const { playbackContentTypeFor } = require('../utils/mediaLabels')
 
@@ -137,7 +137,9 @@ async function addDebridSource(provider, cred, payload) {
     err.code = 'DEBRID_PROVIDER_UNSUPPORTED'
     throw err
   }
-  const torrent = await fetchTorrentPayload(payload.src)
+  // Shared per link: the next provider and the qBit fallback reuse this one
+  // download instead of fetching the tracker again (see torrentPayload.js).
+  const torrent = await fetchTorrentPayloadShared(payload.src)
   // Minimal validation before any provider upload (reuses existing inspect in torrentPayload).
   // Rejects HTML/login/403/random bytes that a private tracker may return for a 200 OK.
   validateTorrentPayload(torrent.bytes)

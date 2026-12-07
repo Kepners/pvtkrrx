@@ -2578,15 +2578,16 @@ function extractTrackerHost(link) {
 
 function pickLikelyNewTorrent(torrents, knownHashes, trackerHost) {
   if (!Array.isArray(torrents) || !torrents.length) return null
-  const known = knownHashes || new Set()
+  // Only a torrent that was NOT in the pre-add snapshot can be the one we just
+  // added. Without a snapshot there is nothing to compare against, and an
+  // already-finished torrent from the same tracker must never be picked —
+  // that is how a refused add played a different film (2026-12-07).
+  if (!(knownHashes instanceof Set)) return null
   const host = String(trackerHost || '')
   const scored = torrents
-    .filter(t => t?.hash)
+    .filter(t => t?.hash && !knownHashes.has(String(t.hash).toLowerCase()))
     .map(t => {
-      const hash = String(t.hash || '').toLowerCase()
-      const isNew = !known.has(hash)
       let score = 0
-      if (isNew) score += 1000
       if (host && String(t.tracker || '').toLowerCase().includes(host)) score += 100
       score += Number(t.added_on || 0)
       return { torrent: t, score }
