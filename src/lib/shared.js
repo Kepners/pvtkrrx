@@ -155,6 +155,16 @@ const STREAM_PRIORITIZE_LAST_PIECES = String(
   process.env.STREAM_PRIORITIZE_LAST_PIECES ||
   'true'
 ).trim().toLowerCase() !== 'false'
+// How long to wait after CHANGING file priorities before re-applying "first +
+// last". libtorrent 2.0 finishes a file-priority change later on its disk
+// thread and then rebuilds every piece priority from the file priorities,
+// wiping the raised end. Measured on qBit 4.6.3 (fresh add): a re-apply 0-300
+// ms after the change was wiped (end 0/41 pieces); 500 ms and later held
+// (end 41/41 within 7 s). A player's next reconnect re-applies it again.
+const STREAM_FIRST_LAST_REAPPLY_DELAY_MS = Math.max(
+  0,
+  parseInt(process.env.STREAM_FIRST_LAST_REAPPLY_DELAY_MS || '1500', 10) || 0
+)
 const STREAM_PLAYBACK_TOP_PRIORITY = String(
   process.env.STREAM_PLAYBACK_TOP_PRIORITY ||
   'true'
@@ -2786,23 +2796,6 @@ async function primeTorrentForStreaming(qbit, torrent, videoFile, allFiles = nul
       console.warn(`[streaming-prime] sequential toggle failed ${hash.slice(0, 8)}: ${err.message}`)
     }
   }
-  // "first + last" fetches the file's end early because players read an
-  // MKV's index there before playing (see STREAM_PRIORITIZE_LAST_PIECES).
-  // A finished file has no use for it, so it is switched back off.
-  if (shouldPrioritizeLastPieces && !firstLastEnabled) {
-    try {
-      await qbit.toggleFirstLastPiecePrio(hash)
-    } catch (err) {
-      console.warn(`[streaming-prime] first/last toggle failed ${hash.slice(0, 8)}: ${err.message}`)
-    }
-  } else if (!shouldPrioritizeLastPieces && firstLastEnabled) {
-    try {
-      await qbit.toggleFirstLastPiecePrio(hash)
-    } catch (err) {
-      console.warn(`[streaming-prime] first/last untoggle failed ${hash.slice(0, 8)}: ${err.message}`)
-    }
-  }
-
   const activeIds = archiveMode
     ? archiveFiles
       .filter(f => Number.isInteger(f?.index))
@@ -2811,12 +2804,17 @@ async function primeTorrentForStreaming(qbit, torrent, videoFile, allFiles = nul
       ? [videoFile.index]
       : []
 
+  let filePrioritiesChanged = false
   if (activeIds.length > 0) {
     try {
       const activeIdSet = new Set(activeIds)
       const otherFileIds = files
         .filter(f => Number.isInteger(f?.index) && !activeIdSet.has(f.index))
         .map(f => f.index)
+      // Unknown priorities count as a change.
+      filePrioritiesChanged = files.length === 0 || files.some(f => Number.isInteger(f?.index) && (
+        Number(f.priority) !== (activeIdSet.has(f.index) ? STREAM_ACTIVE_FILE_PRIORITY : 0)
+      ))
       if (otherFileIds.length > 0) {
         await qbit.setFilePriority(hash, otherFileIds, 0)
       }
@@ -2829,6 +2827,34 @@ async function primeTorrentForStreaming(qbit, torrent, videoFile, allFiles = nul
       await qbit.setFilePriority(hash, activeIds, STREAM_ACTIVE_FILE_PRIORITY)
     } catch (err) {
       console.warn(`[streaming-prime] file priority failed ${hash.slice(0, 8)}: ${err.message}`)
+    }
+  }
+
+  // "first + last" fetches the file's end early because players read an
+  // MKV's index there before playing (see STREAM_PRIORITIZE_LAST_PIECES).
+  // It must come AFTER the file priorities above. On libtorrent 2.0 a file
+  // priority change finishes later on the disk thread and then rebuilds every
+  // piece priority from the file priorities alone, wiping the raised end
+  // pieces while qBit still reports the flag as on (seen on qBit 4.6.3: flag
+  // on, end of a fresh 21 GB film never fetched). So wait out a change made
+  // just now (STREAM_FIRST_LAST_REAPPLY_DELAY_MS), and when the flag is
+  // already on, switch it off and on again to really re-apply it.
+  // A finished file has no use for it, so it is switched back off.
+  if (shouldPrioritizeLastPieces) {
+    try {
+      if (filePrioritiesChanged && STREAM_FIRST_LAST_REAPPLY_DELAY_MS > 0) {
+        await sleep(STREAM_FIRST_LAST_REAPPLY_DELAY_MS)
+      }
+      if (firstLastEnabled) await qbit.toggleFirstLastPiecePrio(hash)
+      await qbit.toggleFirstLastPiecePrio(hash)
+    } catch (err) {
+      console.warn(`[streaming-prime] first/last re-apply failed ${hash.slice(0, 8)}: ${err.message}`)
+    }
+  } else if (firstLastEnabled) {
+    try {
+      await qbit.toggleFirstLastPiecePrio(hash)
+    } catch (err) {
+      console.warn(`[streaming-prime] first/last untoggle failed ${hash.slice(0, 8)}: ${err.message}`)
     }
   }
 }

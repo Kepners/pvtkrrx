@@ -15,6 +15,7 @@ process.env.STREAM_RANGE_WAIT_INTERVAL_MS = '10'
 process.env.STREAM_FOLLOW_POLL_INTERVAL_MS = '50'
 process.env.STREAM_FOLLOW_STALL_TIMEOUT_MS = '2000'
 process.env.STREAM_FOLLOW_RESUME_MAX_WAIT_MS = '1000'
+process.env.STREAM_FIRST_LAST_REAPPLY_DELAY_MS = '20'
 delete process.env.PVTKRRX_HOSTED_RELAY
 
 const { encrypt } = require('../src/utils/crypto')
@@ -254,6 +255,8 @@ async function run() {
   const topPriorityCalls = []
   const priorityCalls = []
   const firstLastToggleCalls = []
+  // setFilePriority + first/last toggles in call order, to prove first/last lands last
+  const primeOrder = []
   const sequentialToggleCalls = []
   const payload = Buffer.from('smoke playback bytes', 'utf8')
   const targetedPayload = Buffer.from('smoke episode two bytes', 'utf8')
@@ -582,8 +585,9 @@ async function run() {
     topPriorityCalls.push(String(inputHash || '').toLowerCase())
     return 'Ok.'
   }
-  QBitClient.prototype.setFilePriority = async (_hash, ids, priority) => {
+  QBitClient.prototype.setFilePriority = async (inputHash, ids, priority) => {
     priorityCalls.push({ ids: [...ids], priority })
+    primeOrder.push(`prio:${String(inputHash || '').toLowerCase()}`)
     return 'Ok.'
   }
   QBitClient.prototype.toggleSequentialDownload = async (inputHash) => {
@@ -592,6 +596,7 @@ async function run() {
   }
   QBitClient.prototype.toggleFirstLastPiecePrio = async (inputHash) => {
     firstLastToggleCalls.push(String(inputHash || '').toLowerCase())
+    primeOrder.push(`fl:${String(inputHash || '').toLowerCase()}`)
     return 'Ok.'
   }
   global.fetch = async (url) => {
@@ -810,10 +815,16 @@ async function run() {
       sequentialToggleCountBeforeUnavailableSeek,
       'seek retries should not toggle sequential download back off when qBit is already in sequential mode'
     )
-    assert.ok(
-      !firstLastToggleCalls.includes(incompleteHash),
-      'progressive playback should keep qBit first/last-piece priority on (it is already on here), so the MKV index at the end arrives early'
-    )
+    {
+      // qBit reports the flag already on here, but a file-priority change on
+      // libtorrent 2.0 silently wipes the raised end pieces. So each prime
+      // re-applies it as an off+on pair: an even count, ending ON.
+      const incompleteToggles = firstLastToggleCalls.filter(h => h === incompleteHash).length
+      assert.ok(
+        incompleteToggles > 0 && incompleteToggles % 2 === 0,
+        `progressive playback should re-apply qBit first/last-piece priority (off then on) when it is already on, so the MKV index at the end really arrives early (toggles=${incompleteToggles})`
+      )
+    }
 
     // Progressive follow-streaming: an in-progress file must promise the whole
     // requested range and keep feeding the SAME response as pieces land. If the
@@ -974,6 +985,11 @@ async function run() {
     assert.ok(
       firstLastToggleCalls.includes(newQueuedHash),
       'new progressive playback should switch qBit first/last-piece priority on when qBit reports it off (on by default)'
+    )
+    assert.ok(
+      primeOrder.lastIndexOf(`fl:${newQueuedHash}`) > primeOrder.lastIndexOf(`prio:${newQueuedHash}`) &&
+        primeOrder.lastIndexOf(`prio:${newQueuedHash}`) >= 0,
+      'first/last-piece priority must be applied AFTER the file priorities: on libtorrent 2.0 a later file-priority change wipes the raised end pieces'
     )
 
     const readyPackedResponse = await request(server.address().port, `/${configToken}/playback/${encodeURIComponent(readyPackedPlaybackToken)}`)
