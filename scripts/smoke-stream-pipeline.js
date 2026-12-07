@@ -262,6 +262,20 @@ function createFetchResponse(bytes, headers = {}) {
   }
 }
 
+// A completed torrent is only offered as READY when its file is really on
+// disk, so fixtures that expect a READY /file/ row need a real file.
+const readyFileDirs = []
+process.on('exit', () => {
+  for (const dir of readyFileDirs) fs.rmSync(dir, { recursive: true, force: true })
+})
+function makeReadyFileOnDisk(fileName) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvtkrrx-ready-'))
+  readyFileDirs.push(dir)
+  const filePath = path.join(dir, fileName)
+  fs.writeFileSync(filePath, Buffer.alloc(1024))
+  return filePath
+}
+
 async function withScenario(setup, run) {
   resetMocks()
   const scenarioNativeStremioTorrent = process.env.PVTKRRX_NATIVE_STREMIO_TORRENT
@@ -1136,6 +1150,7 @@ async function run() {
       assert.equal(result.streams.filter(stream => /\/playback\//.test(String(stream?.url || ''))).length, 0, '#4i2 direct sports torrents with no playable files should be inspected and hidden even when an infohash is embedded')
     })
 
+    const readySportsFilePath = makeReadyFileOnDisk('Sports.RS.2026.Home.Club.vs.Away.Club.720p.mp4')
     await withScenario(async () => {
       delete process.env.PVTKRRX_HOSTED_RELAY
       const payload = buildTorrentPayload([
@@ -1147,7 +1162,7 @@ async function run() {
           hash: inferredHash,
           name: 'Sports RS 2026 Home Club vs Away Club 28 03 720pEN60fps FDSN',
           progress: 1,
-          content_path: '/downloads/incomplete/Sports.RS.2026.Home.Club.vs.Away.Club.720p.mp4'
+          content_path: readySportsFilePath
         })
       ]
       QBitClient.prototype.files = async () => [
@@ -1177,7 +1192,7 @@ async function run() {
       assert.equal(result.streams.filter(stream => /\/file\//.test(String(stream?.url || ''))).length, 1, '#4j completed direct-video torrents without embedded hashes should emit the ready file stream')
       assert.equal(
         decodeOpaqueFilePath(result.streams[0]?.url || ''),
-        path.normalize('/downloads/incomplete/Sports.RS.2026.Home.Club.vs.Away.Club.720p.mp4'),
+        path.normalize(readySportsFilePath),
         '#4j completed direct-video streams should carry the resolved absolute file path so playback survives if the torrent row disappears later'
       )
       assert.ok(result.streams.every(stream => String(stream?.name || '').startsWith('PVTKRRX ') || !stream?.name), '#4j stream names should start with PVTKRRX so Stremio can group them under the addon source')
@@ -1621,7 +1636,8 @@ async function run() {
         matchedTorrent({
           hash: '89abcdef012345670123456789abcdef01234567',
           name: 'Oak Island E Il Tesoro Maledetto S12E17 Un mistero lungo 230 anni WEB DL 1080p AAC',
-          progress: 1
+          progress: 1,
+          save_path: path.dirname(makeReadyFileOnDisk('Oak.Island.E.Il.Tesoro.Maledetto.S12E17.1080p.mkv'))
         })
       ]
       QBitClient.prototype.files = async () => [
@@ -1721,6 +1737,74 @@ async function run() {
         delete process.env.PVTKRRX_DRIVE_LIBRARY_ROOT
         fs.rmSync(driveRoot, { recursive: true, force: true })
       }
+    }
+
+    // #4o7 Owner ruling 2026-09-04: a Google Drive copy of a film wins outright
+    // over a local qBit copy of the same film, even when the local copy is
+    // bigger. Its READY description must say Google Drive, not "your server".
+    {
+      const driveRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pvtkrrx-drive-film-'))
+      const filmDir = path.join(driveRoot, 'Films and TV', 'Films')
+      fs.mkdirSync(filmDir, { recursive: true })
+      fs.writeFileSync(path.join(filmDir, 'Movie Name 2026 1080p WEB-DL x264.mkv'), Buffer.alloc(4096, 7))
+      const localFilePath = makeReadyFileOnDisk('Movie.Name.2026.1080p.WEB-DL.x264.mkv')
+      try {
+        await withScenario(async () => {
+          delete process.env.PVTKRRX_HOSTED_RELAY
+          process.env.PVTKRRX_DRIVE_LIBRARY_ROOT = driveRoot
+          ProwlarrClient.prototype.searchImdb = async () => [trackerItem({ infohash: matchedTorrent().hash, link: '' })]
+          ProwlarrClient.prototype.search = async () => []
+          QBitClient.prototype.torrents = async () => [matchedTorrent({ progress: 1, save_path: path.dirname(localFilePath) })]
+          QBitClient.prototype.files = async () => [matchedFile({ progress: 1 })]
+          CinemetaClient.prototype.getMovie = async () => ({ name: 'Movie Name' })
+        }, async () => {
+          const result = await handleStream(
+            makeBaseConfig({ fileServerUrl: '' }),
+            'movie',
+            'tt1234567',
+            'http://127.0.0.1:7000',
+            'local'
+          )
+          const ready = result.streams.filter(stream => stream?.behaviorHints?.sourceMode === 'seedbox')
+          assert.equal(ready.length, 2, '#4o7 both the Drive copy and the local copy should be READY rows')
+          assert.equal(String(result.streams[0]?.behaviorHints?.sourceOrigin || ''), 'drive-library', '#4o7 the Google Drive copy must be the top row')
+          assert.equal(String(result.streams[1]?.behaviorHints?.sourceOrigin || ''), 'pc', '#4o7 the local copy follows the Drive copy')
+          assert.match(String(result.streams[0]?.description || ''), /READY NOW · on your Google Drive/, '#4o7 the Drive READY row must say the copy is on Google Drive')
+          assert.doesNotMatch(String(result.streams[0]?.description || ''), /on your server/, '#4o7 the Drive READY row must not claim the copy is on the server')
+          assert.match(String(result.streams[1]?.description || ''), /READY NOW · on your server/, '#4o7 the local READY row keeps its server wording')
+        })
+      } finally {
+        delete process.env.PVTKRRX_DRIVE_LIBRARY_ROOT
+        fs.rmSync(driveRoot, { recursive: true, force: true })
+      }
+    }
+
+    // #4o8 qBit can say 100% for a file that has since been moved or deleted.
+    // On a runtime that serves from its own disk that row would 404 on click,
+    // so it must not be offered as READY.
+    {
+      const goneDir = path.join(os.tmpdir(), `pvtkrrx-gone-${process.pid}-${Date.now()}`)
+      await withScenario(async () => {
+        delete process.env.PVTKRRX_HOSTED_RELAY
+        ProwlarrClient.prototype.searchImdb = async () => [trackerItem({ infohash: matchedTorrent().hash, link: '' })]
+        ProwlarrClient.prototype.search = async () => []
+        QBitClient.prototype.torrents = async () => [matchedTorrent({ progress: 1, save_path: goneDir })]
+        QBitClient.prototype.files = async () => [matchedFile({ progress: 1 })]
+        CinemetaClient.prototype.getMovie = async () => ({ name: 'Movie Name' })
+      }, async () => {
+        const result = await handleStream(
+          makeBaseConfig({ fileServerUrl: '' }),
+          'movie',
+          'tt1234567',
+          'http://127.0.0.1:7000',
+          'local'
+        )
+        assert.equal(
+          result.streams.filter(stream => stream?.behaviorHints?.sourceMode === 'seedbox' || /READY/.test(String(stream?.name || ''))).length,
+          0,
+          '#4o8 a "100%" torrent whose file is missing on disk must not be shown as READY'
+        )
+      })
     }
 
     await withScenario(async () => {

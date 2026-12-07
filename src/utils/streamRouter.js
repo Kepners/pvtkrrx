@@ -164,6 +164,10 @@ function isReadyCacheStream(stream = {}) {
   return /\bREADY\b/i.test(name) || mode === 'cache' || mode === 'cached' || mode === 'debrid-cache'
 }
 
+function isDriveLibraryStream(stream = {}) {
+  return String(stream?.behaviorHints?.sourceOrigin || '').toLowerCase() === 'drive-library'
+}
+
 function isNoticeStream(stream = {}) {
   return String(stream?.behaviorHints?.sourceMode || '').toLowerCase() === 'notice'
 }
@@ -382,6 +386,12 @@ async function applyV13Routing(result, ctx = {}) {
   const cachedHashes = new Set()
   if (hasDebrid) {
     for (const stream of existing) {
+      // A Google Drive library row is not a torrent. Its /file/ token carries a
+      // synthetic SHA1 of the file path (driveLibrary.driveFileHash) only so the
+      // built-in /file route has a hash to accept; treating it as an infohash
+      // adds a debrid row for a torrent that does not exist and sends that fake
+      // hash to the cache providers.
+      if (isDriveLibraryStream(stream)) continue
       const meta = tryExtractDebridMetaFromStreamUrl(stream?.url, playbackBaseUrl, configToken)
       if (!meta) continue
       debridMetas.push(meta)

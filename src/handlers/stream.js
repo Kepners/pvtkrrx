@@ -20,6 +20,7 @@ const { buildPlaybackFileUrl, canEmitTrackerPlayback, getTrackerPlaybackRestrict
 const { decodeCustomId } = require('../utils/customId')
 const { normalizeImdbId } = require('../utils/normalizeImdbId')
 const { isCompletedTorrent } = require('../utils/torrentState')
+const { findExistingLocalFilePath } = require('../utils/localStorageRoots')
 const { fetchTorrentPayload, inspectTorrentPayload } = require('../utils/torrentPayload')
 const { getCachedTrackerInspection, storeTrackerInspection } = require('../utils/trackerInspectionDiskCache')
 const { findExtractedArchiveVideoPath, ensurePackedArchiveExtracted } = require('../utils/archiveExtraction')
@@ -375,6 +376,28 @@ async function statPlayableFile(filePath) {
   } catch (_) {
     return null
   }
+}
+
+// A completed torrent is only offered as READY if its file is really on this
+// machine's disk. qBittorrent can report 100% for a file that has since been
+// moved or deleted (manual cleanup, Drive archive move, disk swap), and the
+// row would then 404 the moment it is clicked. The check resolves the path the
+// same way the built-in /file route does (findExistingLocalFilePath, which is
+// what resolveTorrentFilePath calls) and stats it once.
+//
+// Only rows served by the built-in /file route are checked. A hosted relay
+// (Coolify) never serves bytes and cannot see the seedbox disk, and a row
+// pointing at an external file server lives on another machine — both get a
+// non-/file URL from buildPlaybackFileUrl and pass through unchanged.
+async function completedFileIsOnDisk(config, configToken, playbackBaseUrl, fileUrl, torrent, fileName) {
+  const url = String(fileUrl || '')
+  const isBuiltinFileRoute = url.startsWith(`${playbackBaseUrl}/${configToken}/file/`) ||
+    url.startsWith(`${String(playbackBaseUrl || '').replace(/\/+$/, '')}/${configToken}/file/`)
+  if (!isBuiltinFileRoute) return true
+  const filePath = findExistingLocalFilePath(torrent, fileName, config?.additionalStorageRoots)
+  if (await statPlayableFile(filePath)) return true
+  console.warn(`[stream] qBit says complete but the file is not on disk; READY row dropped hash=${String(torrent?.hash || '').slice(0, 8)}`)
+  return false
 }
 
 function buildDirectLocalFileUrl(playbackBaseUrl, configToken, hash, filePath) {
@@ -2205,6 +2228,7 @@ async function handleImdbStream(config, type, id, addonUrl, configToken, playbac
           return null
         }
         if (isCompletedTorrent(matched, videoProgress)) {
+          if (!await completedFileIsOnDisk(config, configToken, playbackBaseUrl, fileUrl, matched, videoFile.name)) return null
           return buildOnSeedboxStream(item, fileUrl, videoFile.name, videoFile.size, config, parsed, streamSourceOptions)
         } else {
           const percent = Math.max(0, Math.min(99, Math.floor(videoProgress * 100)))
@@ -2405,7 +2429,9 @@ async function handleDecodedCustomStream(config, info, addonUrl, configToken, pl
         }
         const item = { title: resolvedInfo.t, size: resolvedInfo.s, seeders: resolvedInfo.d }
         if (isCompletedTorrent(matched, videoProgress)) {
-          streams.push(buildOnSeedboxStream(item, fileUrl, videoFile.name, videoFile.size, effectiveConfig, parsed, streamSourceOptions))
+          if (await completedFileIsOnDisk(effectiveConfig, configToken, playbackBaseUrl, fileUrl, matched, videoFile.name)) {
+            streams.push(buildOnSeedboxStream(item, fileUrl, videoFile.name, videoFile.size, effectiveConfig, parsed, streamSourceOptions))
+          }
         } else {
           const percent = Math.max(0, Math.min(99, Math.floor(videoProgress * 100)))
           const bufferingUrl = buildBufferingStreamUrl(playbackBaseUrl, configToken, fileUrl, matched.hash, videoFile.name)

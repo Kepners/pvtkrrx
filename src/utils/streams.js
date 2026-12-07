@@ -268,8 +268,14 @@ function buildDescription(item, parsed, mode, progressPercent = null, fileName =
   // Lead an already-downloaded stream with an unmistakable header so the user can
   // instantly tell which row is sitting ready on their own server (instant play),
   // the way debrid rows lead with "PM DEBRID".
+  // A Google Drive library copy is not on the server's own disk, so say where
+  // it really is.
   const isReadyOnServer = mode === 'seedbox' || options.extracted === true
-  return isReadyOnServer ? `✅ READY NOW · on your server (instant play)\n${body}` : body
+  if (!isReadyOnServer) return body
+  const readyWhere = String(options.sourceOrigin || '').toLowerCase() === 'drive-library'
+    ? 'on your Google Drive'
+    : 'on your server'
+  return `✅ READY NOW · ${readyWhere} (instant play)\n${body}`
 }
 
 function buildOnSeedboxStream(item, fileUrl, fileName, videoSize, config, parsed, options = {}) {
@@ -711,7 +717,7 @@ function isReadyLocalStream(stream) {
   const mode = String(stream?.behaviorHints?.sourceMode || '').toLowerCase()
   if (mode === 'seedbox') return true
   const streamName = String(stream?.name || '')
-  return streamName.includes('[EXTRACTED]') || streamName.includes('[DL]') || streamName.includes('[SB]')
+  return streamName.includes('[EXTRACTED]')
 }
 
 // Sort: on-seedbox first, then non-zero peers first within each group.
@@ -754,8 +760,7 @@ function sortStreams(streams) {
     if (mode === 'tracker') return 3
     if (mode === 'notice') return 4
     const streamName = String(stream?.name || '')
-    if (streamName.includes('[EXTRACTED]') || streamName.includes('[DL]') || streamName.includes('[SB]')) return 0
-    if (streamName.includes('[BUF]')) return 1
+    if (streamName.includes('[EXTRACTED]')) return 0
     return 2
   }
 

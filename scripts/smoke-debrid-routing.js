@@ -89,6 +89,54 @@ function withBehaviorHints(stream, behaviorHints = {}) {
   }
 }
 
+const READY_HASH = '1111111111111111111111111111111111111111'
+
+function readyLocalStream(stream) {
+  return withBehaviorHints(stream, { sourceMode: 'seedbox', sourceOrigin: 'server' })
+}
+
+function makeReadyFileStream() {
+  const token = encodeFileStateToken({ h: READY_HASH, p: 'completed/ready.mkv' })
+  return { name: 'PVTKRRX ✅ READY [SERVER] 1080p 🎬MKV', title: 'Movie Name 2026 1080p', url: `${PLAYBACK_BASE}/${CONFIG_TOKEN}/file/${token}` }
+}
+
+function bufferingStream() {
+  return withBehaviorHints(makeQbitStream('PVTKRRX ⏳ [SERVER] 1080p 🎬MKV', 'Movie Name 2026 1080p buffering'), { sourceMode: 'buffering' })
+}
+
+function trackerStream() {
+  const token = encodePlaybackStateToken({ h: '', l: 'https://tracker.example/download/movie.torrent', p: 'movie.mkv' })
+  return withBehaviorHints({
+    name: 'PVTKRRX ⬇️ [SERVER] 1080p 🎬MKV',
+    title: 'Movie Name 2026 1080p tracker',
+    url: `${PLAYBACK_BASE}/${CONFIG_TOKEN}/playback/${token}`
+  }, { sourceMode: 'tracker' })
+}
+
+// Rows are classed by what the viewer sees: "⬇" debrid downloader, "⚡ READY"
+// cache hit, an already-downloaded local file (sourceMode 'seedbox'), and
+// everything else (buffering / tracker). Name checks come first because a
+// debrid row copies the behaviorHints of the row it was made from.
+function streamClass(stream) {
+  const name = String(stream?.name || '')
+  if (/^⬇ /.test(name)) return 'debrid'
+  if (/^⚡ READY/.test(name)) return 'cache'
+  if (String(stream?.behaviorHints?.sourceMode || '') === 'seedbox') return 'ready-local'
+  return 'base'
+}
+
+function assertReadyFirstOrder(streams, expectedClasses) {
+  const classes = streams.map(streamClass)
+  const firstSeen = classes.filter((c, i) => classes.indexOf(c) === i)
+  assert.deepEqual(firstSeen, expectedClasses, `every class present, in order: got ${classes.join(' > ')}`)
+  for (let i = 1; i < classes.length; i++) {
+    assert.ok(
+      expectedClasses.indexOf(classes[i - 1]) <= expectedClasses.indexOf(classes[i]),
+      `row ${i} (${classes[i]}) must not sit below row ${i - 1} (${classes[i - 1]}): ${classes.join(' > ')}`
+    )
+  }
+}
+
 function makePmCacheMissSource(apiKey = 'pmkey') {
   return {
     type: 'pm',
@@ -553,8 +601,11 @@ async function run() {
     assert.doesNotMatch(result.streams[0].url, /\/playback\/debrid\//)
   })
 
-  await check('MOVIE completed /file/ stream + debrid linked still starts debrid before qBit fallback', async () => {
-    const baseResult = { streams: [makeQbitFileStream('PVTKRRX [SERVER] AUTO MKV')] }
+  // Owner ruling 2026-08-15: an already-downloaded file outranks debrid, even
+  // with preferDebridOverSeedbox on. The fixture carries sourceMode 'seedbox',
+  // exactly as buildOnSeedboxStream emits a completed qBit row.
+  await check('MOVIE ready /file/ stream + debrid linked keeps the READY file on top, debrid under it', async () => {
+    const baseResult = { streams: [readyLocalStream(makeQbitFileStream('PVTKRRX ✅ READY [SERVER] AUTO MKV'))] }
     const result = await applyV13Routing(baseResult, {
       config: {
         debrid: { providers: [{ type: 'pm', apiKey: 'pmkey', enabled: true }], preferDebridOverSeedbox: true },
@@ -567,11 +618,116 @@ async function run() {
       type: 'movie'
     })
     assert.equal(result.streams.length, 2)
-    assert.match(result.streams[0].url, /\/playback\/debrid\//, 'debrid downloader first')
-    const decoded = decodeDebridPlaybackToken(result.streams[0].url.split('/playback/debrid/')[1])
+    assert.match(result.streams[0].url, /\/file\//, 'the ready file is the top row')
+    assert.match(result.streams[1].url, /\/playback\/debrid\//, 'debrid downloader sits under the ready file')
+    assert.match(result.streams[1].name, /^⬇ PM/)
+    const decoded = decodeDebridPlaybackToken(result.streams[1].url.split('/playback/debrid/')[1])
     assert.equal(decoded.qbitFallback, undefined, 'completed file rows must never become qBit add fallbacks')
-    assert.match(result.streams[0].name, /^⬇ PM/)
-    assert.match(result.streams[1].url, /\/file\//, 'ready qBit file remains fallback')
+  })
+
+  // The full list order, locked: ready local file -> ⚡ READY cache hit ->
+  // ⬇ debrid rows -> buffering/tracker rows. The input is deliberately
+  // scrambled so the router, not the input order, has to produce it.
+  await check('ORDER preferDebrid: ready local < ⚡ READY cache < ⬇ debrid < buffering/tracker', async () => {
+    _clearDebridCacheMemo()
+    const baseResult = { streams: [trackerStream(), bufferingStream(), readyLocalStream(makeReadyFileStream())] }
+    const result = await applyV13Routing(baseResult, {
+      config: {
+        debrid: { providers: [{ type: 'pm', apiKey: 'pmkey', enabled: true }], preferDebridOverSeedbox: true },
+        cacheSearch: {
+          sources: [{
+            type: 'pm',
+            apiKey: 'pmkey',
+            enabled: true,
+            source: {
+              id: 'pm',
+              async searchByHash(infohash) {
+                if (infohash !== SAMPLE_HASH) return null
+                return { sourceId: 'pm', name: 'cached movie 1080p.mkv', infohash, sizeBytes: 2_000_000_000, directStreamUrl: null }
+              },
+              async searchByTitle() { return [] }
+            }
+          }]
+        }
+      },
+      addonUrl: PLAYBACK_BASE,
+      playbackBaseUrl: PLAYBACK_BASE,
+      configToken: CONFIG_TOKEN,
+      id: 'tt12345678',
+      type: 'movie'
+    })
+    assertReadyFirstOrder(result.streams, ['ready-local', 'cache', 'debrid', 'base'])
+  })
+
+  await check('ORDER cache-only (no debrid): ready local < ⚡ READY cache < buffering/tracker', async () => {
+    _clearDebridCacheMemo()
+    const baseResult = { streams: [trackerStream(), bufferingStream(), readyLocalStream(makeReadyFileStream())] }
+    const result = await applyV13Routing(baseResult, {
+      config: {
+        debrid: { providers: [], preferDebridOverSeedbox: true },
+        cacheSearch: {
+          sources: [{
+            type: 'putio',
+            apiKey: 'putiokey',
+            enabled: true,
+            source: {
+              id: 'putio',
+              async searchByHash() { return null },
+              async searchByTitle() {
+                return [{ sourceId: 'putio', name: 'cached movie 1080p.mkv', sizeBytes: 2_000_000_000, directStreamUrl: 'https://putio.example/cached-movie.mkv' }]
+              }
+            }
+          }]
+        }
+      },
+      addonUrl: PLAYBACK_BASE,
+      playbackBaseUrl: PLAYBACK_BASE,
+      configToken: CONFIG_TOKEN,
+      id: 'tt12345678',
+      type: 'movie'
+    })
+    assertReadyFirstOrder(result.streams, ['ready-local', 'cache', 'base'])
+  })
+
+  // A Google Drive library row's /file/ token carries a synthetic SHA1 of the
+  // file path, not a torrent infohash. It must never become a debrid row or a
+  // cache lookup.
+  await check('Drive library row never spawns a debrid row or a cache hash lookup', async () => {
+    _clearDebridCacheMemo()
+    const drivePath = '/mnt/gdrive/Films and TV/Films/Movie Name 2026 1080p.mkv'
+    const syntheticHash = require('node:crypto').createHash('sha1').update(drivePath).digest('hex')
+    const driveRow = withBehaviorHints({
+      name: 'PVTKRRX ✅ READY ☁️ 1080p 🎬MKV',
+      title: 'Movie Name 2026 1080p.mkv',
+      url: `${PLAYBACK_BASE}/${CONFIG_TOKEN}/file/${encodeFileStateToken({ h: syntheticHash, p: drivePath })}`
+    }, { sourceMode: 'seedbox', sourceOrigin: 'drive-library' })
+    const hashLookups = []
+    const result = await applyV13Routing({ streams: [driveRow] }, {
+      config: {
+        debrid: { providers: [{ type: 'pm', apiKey: 'pmkey', enabled: true }], preferDebridOverSeedbox: true },
+        cacheSearch: {
+          sources: [{
+            type: 'pm',
+            apiKey: 'pmkey',
+            enabled: true,
+            source: {
+              id: 'pm',
+              async searchByHash(infohash) { hashLookups.push(infohash); return null },
+              async searchByTitle() { return [] }
+            }
+          }]
+        }
+      },
+      addonUrl: PLAYBACK_BASE,
+      playbackBaseUrl: PLAYBACK_BASE,
+      configToken: CONFIG_TOKEN,
+      id: 'tt12345678',
+      type: 'movie'
+    })
+    assert.equal(result.streams.filter(s => /\/playback\/debrid\//.test(String(s.url || ''))).length, 0, 'no debrid row from a Drive file')
+    assert.deepEqual(hashLookups, [], 'the synthetic Drive hash must never be sent to a cache provider')
+    assert.equal(result.streams.length, 1)
+    assert.match(result.streams[0].url, /\/file\//, 'the Drive row itself stays')
   })
 
   await check('preferDebridOverSeedbox=false puts seedbox/base first, debrid second', async () => {
