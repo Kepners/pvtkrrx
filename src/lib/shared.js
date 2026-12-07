@@ -37,6 +37,7 @@ const { findExtractedArchiveVideoPath, ensurePackedArchiveExtracted } = require(
 const { buildPlaybackFileUrl, resolvePreferredPlaybackFileUrl } = require('../utils/fileServing')
 const { normalizeDriveLibraryRoot } = require('../utils/driveLibrary')
 const { normalizeLocalStorageRoots, findExistingLocalFilePath, stripQbitIncompleteSuffix } = require('../utils/localStorageRoots')
+const { checkStuckNeededPiece, restoreLeftoverPulse } = require('../utils/stuckPiece')
 const { PairStore } = require('../utils/pairStore')
 const { StremioLinkStore } = require('../utils/stremioLinkStore')
 const { RateLimiter } = require('../utils/rateLimiter')
@@ -140,9 +141,19 @@ const STREAM_FOLLOW_REANNOUNCE_AFTER_MS = Math.max(
 // qBittorrent file priority for the file being played: 6 = "high". Never 7:
 // see primeTorrentForStreaming for why maximum priority breaks sequential order.
 const STREAM_ACTIVE_FILE_PRIORITY = 6
+// qBittorrent "first and last piece priority" — ON by default (2026-12-07).
+// Players read the END of an MKV before they play: its index (Cues) and Tags
+// sit at the very end. Proven on Contabo with a real Stremio player: on a
+// 9436447384-byte MKV (Cues at 99.99%, Tags at 100%) the player's first range
+// request was bytes=9435637334- — the last 0.8 MB (tcpdump). With 2.1 GB of
+// unbroken start ready the player still sat on a spinner, because PVTKRRX held
+// that tail request 45 s and then answered 503. With this on, the last 2 pieces
+// landed in 15 s and the film started. qBit raises only the first and last ~1%
+// of the file to maximum priority; the rest stays in sequential order at 6.
+// Set STREAM_PRIORITIZE_LAST_PIECES=false to turn it off.
 const STREAM_PRIORITIZE_LAST_PIECES = String(
   process.env.STREAM_PRIORITIZE_LAST_PIECES ||
-  'false'
+  'true'
 ).trim().toLowerCase() !== 'false'
 const STREAM_PLAYBACK_TOP_PRIORITY = String(
   process.env.STREAM_PLAYBACK_TOP_PRIORITY ||
@@ -2732,6 +2743,8 @@ function rememberPrimed(hash, complete, now) {
 async function primeTorrentForStreaming(qbit, torrent, videoFile, allFiles = null) {
   const hash = String(torrent?.hash || '').toLowerCase()
   if (!hash) return
+  // Put back a download limit an interrupted unstick pulse left behind.
+  await restoreLeftoverPulse(qbit, hash)
 
   const playbackComplete = Number(torrent?.progress || 0) >= 0.999 || Number(videoFile?.progress || 0) >= 0.999
   if (RECENT_PRIME_WINDOW_MS > 0) {
@@ -2773,8 +2786,9 @@ async function primeTorrentForStreaming(qbit, torrent, videoFile, allFiles = nul
       console.warn(`[streaming-prime] sequential toggle failed ${hash.slice(0, 8)}: ${err.message}`)
     }
   }
-  // "first + last" can make the piece map appear scattered.
-  // Keep it optional so local playback can stay head-first by default.
+  // "first + last" fetches the file's end early because players read an
+  // MKV's index there before playing (see STREAM_PRIORITIZE_LAST_PIECES).
+  // A finished file has no use for it, so it is switched back off.
   if (shouldPrioritizeLastPieces && !firstLastEnabled) {
     try {
       await qbit.toggleFirstLastPiecePrio(hash)
@@ -3466,6 +3480,7 @@ module.exports = {
   getPlaybackReadyByteThreshold,
   isPlaybackReady,
   primeTorrentForStreaming,
+  checkStuckNeededPiece,
   loadTorrentPlaybackState,
   mintHostedConfigToken,
   withConfig,

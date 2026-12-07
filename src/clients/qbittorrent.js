@@ -272,6 +272,24 @@ class QBitClient {
     })
   }
 
+  // Per-torrent download cap in bytes/second; 0 means "no limit" (qBit turns
+  // 0 into -1 itself). Sent url-encoded on purpose: qBit 4.6.3 silently
+  // misread a multipart body for this call (limit came through as 0).
+  async setDownloadLimit(hashes, bytesPerSecond) {
+    const value = Array.isArray(hashes) ? hashes.join('|') : String(hashes || '')
+    const limit = Math.max(0, Math.floor(Number(bytesPerSecond) || 0))
+    return this.request('/api/v2/torrents/setDownloadLimit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `hashes=${encodeURIComponent(value)}&limit=${encodeURIComponent(String(limit))}`,
+      expect: 'text'
+    })
+  }
+
+  async torrentPeers(hash) {
+    return this.request(`/api/v2/sync/torrentPeers?hash=${encodeURIComponent(hash)}&rid=0`)
+  }
+
   async files(hash) {
     return this.request(`/api/v2/torrents/files?hash=${encodeURIComponent(hash)}`)
   }

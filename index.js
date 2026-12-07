@@ -102,7 +102,7 @@ const {
   sleep, extractInfoHashFromLink, extractTrackerHost,
   pickLikelyNewTorrent, normalizeTorrentPath, findTorrentFileByPath,
   resolveTorrentFilePath, getReadableBytes, isPlaybackReady, getPlaybackReadyByteThreshold,
-  primeTorrentForStreaming, loadTorrentPlaybackState,
+  primeTorrentForStreaming, loadTorrentPlaybackState, checkStuckNeededPiece,
   autoDeleteWatchedEnabled, watchedDeleteGraceMs, scheduleWatchedCleanup, recordWatchedProgress,
   isMagnetLink, parseTorrentFileName, fetchTorrentPayload,
   mintHostedConfigToken, resolveLanPair, lanPairOfflineResponse, maybeLanPairRedirect
@@ -2860,6 +2860,35 @@ app.get('/:config/file/:info', withConfig, maybeLanPairRedirect('file'), async (
       return true
     }
 
+    const activeFileOffsetInTorrent = () => {
+      let fileOffset = 0
+      const activeFileIndex = Number.isInteger(file?.index) ? file.index : null
+      const targetPathKey = normalizeTorrentPath(file?.name || p)
+      for (const entry of Array.isArray(files) ? files : []) {
+        const entryIndex = Number.isInteger(entry?.index) ? entry.index : null
+        const entryPathKey = normalizeTorrentPath(entry?.name || '')
+        if ((activeFileIndex !== null && entryIndex === activeFileIndex) || (activeFileIndex === null && entryPathKey === targetPathKey)) {
+          break
+        }
+        fileOffset += Math.max(0, Number(entry?.size || 0))
+      }
+      return fileOffset
+    }
+
+    // The player is waiting for `fileByte`. If the piece it needs was started
+    // by a slow peer, qBittorrent's engine leaves it there (see
+    // src/utils/stuckPiece.js); this briefly caps the download so every peer
+    // finishes it. Fire-and-forget: it never delays or changes this response.
+    const nudgeStuckPiece = (fileByte, pieceHints = null) => {
+      if (isOrphanFile || isComplete || !torrentHash) return
+      const pieceRange = Array.isArray(file?.piece_range) ? file.piece_range : null
+      checkStuckNeededPiece(qbit, torrentHash, activeFileOffsetInTorrent() + Math.max(0, Number(fileByte) || 0), {
+        lastPieceIndex: pieceRange ? Number(pieceRange[1]) : undefined,
+        pieceSize: pieceHints?.pieceSize || undefined,
+        pieceStates: Array.isArray(pieceHints?.pieceStates) ? pieceHints.pieceStates : undefined
+      }).catch(() => {})
+    }
+
     const waitForFileState = async (predicate) => {
       if (isOrphanFile) return false
       const waitUntil = Date.now() + STREAM_RANGE_WAIT_TIMEOUT_MS
@@ -2871,6 +2900,8 @@ app.get('/:config/file/:info', withConfig, maybeLanPairRedirect('file'), async (
           continue
         }
         if (predicate()) return true
+        // Every caller is waiting for the start of the file.
+        nudgeStuckPiece(0)
       }
       return false
     }
@@ -2905,17 +2936,7 @@ app.get('/:config/file/:info', withConfig, maybeLanPairRedirect('file'), async (
       }
       if (!pieceSize || !Array.isArray(pieceStates) || pieceStates.length === 0) return -1
 
-      let fileOffset = 0
-      const activeFileIndex = Number.isInteger(file?.index) ? file.index : null
-      const targetPathKey = normalizeTorrentPath(file?.name || p)
-      for (const entry of Array.isArray(files) ? files : []) {
-        const entryIndex = Number.isInteger(entry?.index) ? entry.index : null
-        const entryPathKey = normalizeTorrentPath(entry?.name || '')
-        if ((activeFileIndex !== null && entryIndex === activeFileIndex) || (activeFileIndex === null && entryPathKey === targetPathKey)) {
-          break
-        }
-        fileOffset += Math.max(0, Number(entry?.size || 0))
-      }
+      const fileOffset = activeFileOffsetInTorrent()
 
       const requestedStartInTorrent = fileOffset + startByte
       const requestedStartPiece = Math.floor(requestedStartInTorrent / pieceSize)
@@ -2940,7 +2961,9 @@ app.get('/:config/file/:info', withConfig, maybeLanPairRedirect('file'), async (
       const refreshed = await loadTorrentPlaybackState(qbit, torrentHash, file?.name || p, req.config.additionalStorageRoots)
       if (!applyRefreshedPlayback(refreshed)) return -1
       if (isComplete) return fileSize - 1
-      return getRequestedPieceWindowEnd(position)
+      const availableEnd = await getRequestedPieceWindowEnd(position)
+      nudgeStuckPiece(position, pieceRangeContext)
+      return availableEnd
     }
 
     const followRange = (rangeStart, rangeEnd, initialAvailableEnd) => streamFollowingRange(
@@ -2995,6 +3018,7 @@ app.get('/:config/file/:info', withConfig, maybeLanPairRedirect('file'), async (
         }
         availableRangeEnd = await getRequestedPieceWindowEnd(startByte)
         if (availableRangeEnd >= startByte) return availableRangeEnd
+        nudgeStuckPiece(startByte, pieceRangeContext)
       }
 
       return -1

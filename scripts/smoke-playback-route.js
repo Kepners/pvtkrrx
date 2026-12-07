@@ -712,10 +712,10 @@ async function run() {
       addFileCalls.filter(call => call.hash === newQueuedHash).map(call => call.options),
       [{
         sequentialDownload: true,
-        firstLastPiecePrio: false,
+        firstLastPiecePrio: true,
         paused: false
       }],
-      'new tracker torrents should be added as active sequential playback jobs'
+      'new tracker torrents should be added as active sequential playback jobs with the file end fetched early (players read an MKV index there)'
     )
     assert.ok(resumeCalls.includes(newQueuedHash), 'new tracker torrents should be explicitly resumed for playback')
     assert.ok(topPriorityCalls.includes(newQueuedHash), 'new tracker torrents should be promoted to the top of the qBit queue for playback')
@@ -811,8 +811,8 @@ async function run() {
       'seek retries should not toggle sequential download back off when qBit is already in sequential mode'
     )
     assert.ok(
-      firstLastToggleCalls.includes(incompleteHash),
-      'progressive playback should turn off qBit first/last-piece priority so new playback stays head-first'
+      !firstLastToggleCalls.includes(incompleteHash),
+      'progressive playback should keep qBit first/last-piece priority on (it is already on here), so the MKV index at the end arrives early'
     )
 
     // Progressive follow-streaming: an in-progress file must promise the whole
@@ -972,8 +972,8 @@ async function run() {
       { ids: [1, 2], priority: 6 }
     ], 'packed playback should demote the sample clip and prioritize the archive bundle when priming archive-only torrents')
     assert.ok(
-      !firstLastToggleCalls.includes(newQueuedHash),
-      'new progressive playback should not enable qBit first/last-piece priority by default'
+      firstLastToggleCalls.includes(newQueuedHash),
+      'new progressive playback should switch qBit first/last-piece priority on when qBit reports it off (on by default)'
     )
 
     const readyPackedResponse = await request(server.address().port, `/${configToken}/playback/${encodeURIComponent(readyPackedPlaybackToken)}`)
