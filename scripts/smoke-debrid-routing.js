@@ -375,7 +375,9 @@ async function run() {
     assert.equal(result.streams[0].name, 'On Seedbox', 'qBit/seedbox remains the playable sports path')
   })
 
-  await check('SPORTS + explicit uncached debrid opt-in still adds debrid above qBit', async () => {
+  // Owner ruling 2026-12-08: a tracker row never goes through debrid, so the old
+  // allowUncachedSportsHandoff opt-in no longer produces a debrid copy.
+  await check('SPORTS + old uncached debrid opt-in flag still leaves the tracker row on qBit only', async () => {
     const baseResult = {
       streams: [{
         ...makeQbitStream('On Seedbox', 'football 1080p'),
@@ -396,12 +398,9 @@ async function run() {
       configToken: CONFIG_TOKEN,
       id: 'sportsmeta:premier-league:2026-05-23:arsenal-vs-chelsea'
     })
-    assert.equal(result.streams.length, 2, 'explicit opt-in should preserve old additive behavior')
-    assert.match(result.streams[0].url, /\/playback\/debrid\//, 'debrid first')
-    assert.ok(result.streams[0].url.startsWith(`${PLAYBACK_BASE}/${CONFIG_TOKEN}/playback/debrid/`))
-    assert.match(result.streams[0].description, /^RD DEBRID\nfootball 1080p\nDL \| 1080P/m, 'debrid provider must be visible in Stremio description text')
-    assert.match(result.streams[0].name, /^⬇ RD/)
-    assert.equal(result.streams[1].name, 'On Seedbox', 'qBit backup kept underneath')
+    assert.equal(result.streams.length, 1, 'no debrid copy of a tracker row, even with the old opt-in')
+    assert.doesNotMatch(result.streams[0].url, /\/playback\/debrid\//)
+    assert.equal(result.streams[0].name, 'On Seedbox')
   })
 
   await check('SPORTS local install hides zero-peer tracker rows before playback', async () => {
@@ -563,25 +562,32 @@ async function run() {
     assert.equal(result.cacheMaxAge, 60)
   })
 
-  await check('MOVIE + debrid linked → debrid ADDED above qBit, qBit STAYS', async () => {
-    const baseResult = { streams: [makeQbitStream('On Seedbox', 'movie 1080p')] }
-    const result = await applyV13Routing(baseResult, {
+  // Owner ruling 2026-12-08: a film from a tracker plays straight from qBit. With
+  // RD + PM linked, the old "⬇ RD" copy tried both first (~20s of 451/failed adds
+  // per press) and uploaded the private .torrent — passkey included — to them.
+  await check('MOVIE + debrid linked → tracker row goes straight to qBit, no debrid copy', async () => {
+    const privateLink = 'https://tracker.example/download.php?id=42&passkey=SECRETPASSKEY'
+    const token = encodePlaybackStateToken({ h: SAMPLE_HASH, l: privateLink, p: 'movie 1080p.mkv' })
+    const trackerRow = { ...makeQbitStream('On Seedbox', 'movie 1080p'), url: `${PLAYBACK_BASE}/${CONFIG_TOKEN}/playback/${token}` }
+    const result = await applyV13Routing({ streams: [trackerRow] }, {
       config: {
-        debrid: { providers: [{ type: 'rd', apiKey: 'k1', enabled: true }], preferDebridOverSeedbox: true },
-        cacheSearch: { sources: [] }
+        debrid: { providers: [{ type: 'rd', apiKey: 'k1', enabled: true }, { type: 'pm', apiKey: 'pmkey', enabled: true }], preferDebridOverSeedbox: true },
+        cacheSearch: { sources: [makePmCacheMissSource()] }
       },
       addonUrl: PLAYBACK_BASE,
       playbackBaseUrl: PLAYBACK_BASE,
       configToken: CONFIG_TOKEN,
       id: 'tt12345678'
     })
-    assert.equal(result.streams.length, 2)
-    assert.match(result.streams[0].url, /\/playback\/debrid\//, 'debrid first')
-    const debridToken = result.streams[0].url.split('/playback/debrid/')[1]
-    const decoded = decodeDebridPlaybackToken(debridToken)
-    assert.ok(decoded.qbitFallback?.token, 'debrid row must retain its exact qBit takeover token')
-    assert.match(decoded.qbitFallback.configDigest, /^[a-f0-9]{64}$/)
-    assert.equal(result.streams[1].name, 'On Seedbox', 'qBit kept as fallback')
+    assert.equal(result.streams.length, 1, 'only the qBit row')
+    assert.equal(result.streams[0].url, trackerRow.url, 'the tracker row plays its own qBit route, untouched')
+    assert.equal(result.streams[0].name, 'On Seedbox')
+    for (const s of result.streams) {
+      const u = String(s.url || '')
+      if (!u.includes('/playback/debrid/')) continue
+      const decoded = decodeDebridPlaybackToken(u.split('/playback/debrid/')[1])
+      assert.ok(!String(decoded.src || '').includes('passkey'), 'the private .torrent link must never be handed to debrid')
+    }
   })
 
   await check('SPORTS completed /file/ stream + PM cache miss keeps qBit file only', async () => {
@@ -604,7 +610,7 @@ async function run() {
   // Owner ruling 2026-08-15: an already-downloaded file outranks debrid, even
   // with preferDebridOverSeedbox on. The fixture carries sourceMode 'seedbox',
   // exactly as buildOnSeedboxStream emits a completed qBit row.
-  await check('MOVIE ready /file/ stream + debrid linked keeps the READY file on top, debrid under it', async () => {
+  await check('MOVIE ready /file/ stream + debrid linked keeps the READY file, no debrid copy', async () => {
     const baseResult = { streams: [readyLocalStream(makeQbitFileStream('PVTKRRX ✅ READY [SERVER] AUTO MKV'))] }
     const result = await applyV13Routing(baseResult, {
       config: {
@@ -617,18 +623,15 @@ async function run() {
       id: 'tt12345678',
       type: 'movie'
     })
-    assert.equal(result.streams.length, 2)
-    assert.match(result.streams[0].url, /\/file\//, 'the ready file is the top row')
-    assert.match(result.streams[1].url, /\/playback\/debrid\//, 'debrid downloader sits under the ready file')
-    assert.match(result.streams[1].name, /^⬇ PM/)
-    const decoded = decodeDebridPlaybackToken(result.streams[1].url.split('/playback/debrid/')[1])
-    assert.equal(decoded.qbitFallback, undefined, 'completed file rows must never become qBit add fallbacks')
+    assert.equal(result.streams.length, 1)
+    assert.match(result.streams[0].url, /\/file\//, 'the ready file is the only row')
   })
 
   // The full list order, locked: ready local file -> ⚡ READY cache hit ->
-  // ⬇ debrid rows -> buffering/tracker rows. The input is deliberately
-  // scrambled so the router, not the input order, has to produce it.
-  await check('ORDER preferDebrid: ready local < ⚡ READY cache < ⬇ debrid < buffering/tracker', async () => {
+  // buffering/tracker rows. No "⬇" debrid copies exist any more (ruling
+  // 2026-12-08). The input is deliberately scrambled so the router, not the
+  // input order, has to produce it.
+  await check('ORDER preferDebrid: ready local < ⚡ READY cache < buffering/tracker, no ⬇ debrid rows', async () => {
     _clearDebridCacheMemo()
     const baseResult = { streams: [trackerStream(), bufferingStream(), readyLocalStream(makeReadyFileStream())] }
     const result = await applyV13Routing(baseResult, {
@@ -656,7 +659,7 @@ async function run() {
       id: 'tt12345678',
       type: 'movie'
     })
-    assertReadyFirstOrder(result.streams, ['ready-local', 'cache', 'debrid', 'base'])
+    assertReadyFirstOrder(result.streams, ['ready-local', 'cache', 'base'])
   })
 
   await check('ORDER cache-only (no debrid): ready local < ⚡ READY cache < buffering/tracker', async () => {
@@ -730,7 +733,7 @@ async function run() {
     assert.match(result.streams[0].url, /\/file\//, 'the Drive row itself stays')
   })
 
-  await check('preferDebridOverSeedbox=false puts seedbox/base first, debrid second', async () => {
+  await check('preferDebridOverSeedbox=false with no cache hit → seedbox only, no debrid copy', async () => {
     const baseResult = { streams: [makeQbitStream('On Seedbox', 'movie 1080p')] }
     const result = await applyV13Routing(baseResult, {
       config: {
@@ -742,12 +745,12 @@ async function run() {
       configToken: CONFIG_TOKEN,
       id: 'tt12345678'
     })
-    assert.equal(result.streams.length, 2)
-    assert.equal(result.streams[0].name, 'On Seedbox', 'seedbox first when preference off')
-    assert.match(result.streams[1].url, /\/playback\/debrid\//, 'debrid second when preference off')
+    assert.equal(result.streams.length, 1)
+    assert.equal(result.streams[0].name, 'On Seedbox')
+    assert.doesNotMatch(result.streams[0].url, /\/playback\/debrid\//)
   })
 
-  await check('TV episode + debrid + multiple qBit streams → debrid added for each, qBit ALL preserved', async () => {
+  await check('TV episode + debrid + multiple qBit streams → qBit ALL preserved, no debrid copies', async () => {
     const baseResult = {
       streams: [
         makeQbitStream('On Seedbox 1080p', 'S01E05 1080p'),
@@ -768,12 +771,10 @@ async function run() {
       configToken: CONFIG_TOKEN,
       id: 'tt12345678:1:5'
     })
-    // 2 debrid + 2 qBit = 4 total (additive, qBit ALL kept)
-    assert.equal(result.streams.length, 4)
-    assert.match(result.streams[0].url, /\/playback\/debrid\//)
-    assert.match(result.streams[1].url, /\/playback\/debrid\//)
-    assert.match(result.streams[2].name, /Seedbox/, 'first qBit kept')
-    assert.match(result.streams[3].name, /Seedbox/, 'second qBit kept')
+    assert.equal(result.streams.length, 2)
+    assert.match(result.streams[0].name, /Seedbox/, 'first qBit kept')
+    assert.match(result.streams[1].name, /Seedbox/, 'second qBit kept')
+    assert.equal(result.streams.filter(s => /\/playback\/debrid\//.test(String(s.url || ''))).length, 0)
   })
 
   await check('install without ANY v1.3 config is unchanged (backward compat)', async () => {

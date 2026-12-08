@@ -65,16 +65,15 @@ If you don't have Premiumize configured, NZB results are skipped (no Usenet fall
 
 ## Routing rules
 
-PVTKRR's v1.3 router is additive - qBit is **always** kept as the backup and never removed from the stream list. Sports/private-tracker rows are stricter than movies/TV because an uncached Debrid handoff can look playable in Stremio while the provider is only downloading in the background.
+PVTKRR's router is additive - qBit is **always** kept and never removed from the stream list. Since 2026-12-08 a tracker result (movies, TV and sports alike) is never sent to a debrid provider: it plays straight from qBit/seedbox. Debrid only adds `⚡ READY` rows for files the provider already holds.
 
 | Content | Debrid linked | Debrid NOT linked |
 |---|---|---|
-| Movies / TV | Debrid stream ADDED above each existing qBit stream (default). Original qBit stream stays underneath as backup. Toggle "Prefer debrid over seedbox" off to put qBit first instead. | qBit only (v1.2 behavior unchanged). |
-| Sports / private tracker rows | Cached/ready Debrid hits show first. Uncached Debrid handoff rows are hidden by default; qBit/seedbox stays the playable path. Set `PVTKRRX_DEBRID_UNCACHED_SPORTS_HANDOFF=true` only for controlled testing. | qBit only (v1.2 behavior unchanged). |
+| Movies / TV / sports tracker rows | Played straight from qBit/seedbox; no debrid copy is made. A `⚡ READY` row is added only when the provider already holds the same file (infohash lookup). Toggle "Prefer debrid over seedbox" off to put qBit rows above READY rows. | qBit only (v1.2 behavior unchanged). |
 | NZB results | Routed to Premiumize when PM is configured (RD/AD skip — neither supports NZB). | Skipped (no qBit fallback for Usenet). |
 | Cached items (via cache search) | `⚡ READY` prefix, top of list. | Same — cache search runs independently of debrid. |
 
-When an uncached debrid handoff is accepted, the default mode holds the original `/playback/debrid` request open for the poll window and redirects to the provider as soon as the provider is ready. If the provider is still preparing after that window, the route returns retryable JSON `503` with `Retry-After`, state, and progress. This keeps the original `/playback/debrid` URL as the contract Stremio can re-request until the provider is ready.
+When a debrid `/playback/debrid` request (a `⚡ READY` row or an NZB) finds the provider still preparing, the default mode holds the original `/playback/debrid` request open for the poll window and redirects to the provider as soon as the provider is ready. If the provider is still preparing after that window, the route returns retryable JSON `503` with `Retry-After`, state, and progress. This keeps the original `/playback/debrid` URL as the contract Stremio can re-request until the provider is ready.
 
 For controlled testing, `PVTKRRX_DEBRID_PREPARING_RESPONSE=loader` makes `/playback/debrid` poll briefly, then serve the bundled waiting-room MP4 while the provider continues preparing. `PVTKRRX_DEBRID_LOADER_AFTER_MS` controls that short poll window and defaults to 8000 ms. This is a prepare screen only: a single HTTP video response cannot later turn into a provider redirect. Once the provider has a playable media URL, a later request to the same debrid stream redirects Stremio to that provider URL. PVTKRR does not proxy the provider's media bytes.
 
@@ -82,6 +81,6 @@ Torrentio-style Stremio progress is not Debrid. It comes from Stremio native tor
 
 ## Verifying
 
-After saving config, open any movie or TV episode in Stremio. If debrid is configured, you should see streams labelled like `⬇ RD · ...` or `⬇ PM · ...` ahead of the existing seedbox streams. If put.io or Premiumize has the file already, you should see a `READY` stream at the very top. For sports, expect cached/ready Debrid first when available and qBit/seedbox rows for uncached private tracker playback.
+After saving config, open any movie or TV episode in Stremio. Tracker rows look exactly as they do without debrid. If put.io, Premiumize or Real-Debrid already holds the file, you should see a `READY` stream at the top.
 
 For programmatic verification: `node scripts/smoke-debrid-routing.js` runs the routing rules end-to-end against mocked Prowlarr/debrid responses.

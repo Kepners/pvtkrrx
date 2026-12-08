@@ -123,7 +123,7 @@ The hosted public relay does not proxy video bytes and does not queue-and-buffer
 
 - **Cached hits show first.** When the provider already holds the file, PVTKRRX adds an instant provider-backed stream above the qBittorrent/local fallback.
 - **Your qBittorrent streams stay.** Debrid is layered on top, never a replacement — for movies, TV, and sports alike.
-- **Uncached sports/private-tracker handoff is hidden by default,** because it usually just starts a provider download while Stremio waits on a non-playable URL. qBittorrent/seedbox stays the safe path. Re-enable it for controlled testing with `PVTKRRX_DEBRID_UNCACHED_SPORTS_HANDOFF=true`.
+- **Tracker results never go through debrid.** Films, TV and sports found on your trackers play straight from qBittorrent/seedbox, so there is no wait while a provider is tried first and your private .torrent files are never sent to a provider.
 
 This does not make PVTKRRX a debrid service. PVTKRRX stores your provider credentials in your encrypted config, asks the provider to add/check the torrent or NZB, and redirects the client when the provider has a playable URL.
 

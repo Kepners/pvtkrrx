@@ -4,18 +4,15 @@ const crypto = require('node:crypto')
 
 // v1.3 stream routing post-processor.
 //
-// Cached Debrid is the first playable layer when configured.
-// Uncached sports Debrid handoff is opt-in only.
-// qBit streams are NEVER removed — they always stay as the underlying backup.
+// Cached Debrid ("⚡ READY") is the only debrid layer.
+// qBit streams are NEVER removed and tracker rows are NEVER routed through
+// debrid (owner ruling 2026-12-08).
 //
 // Behaviour, uniform across movies, TV, and sports:
 //   - Debrid linked (at least one enabled provider with apiKey):
-//       Cache hits prepend the list. For movies/TV, uncached debrid playback
-//       variants are ADDED above existing qBit streams. For sports, uncached
-//       debrid handoff rows are hidden unless explicitly enabled. qBit stays
-//       underneath as the always-on fallback. Debrid variants derived from an
-//       already-ready /file/ stream stay under that ready file so Stremio opens
-//       the path that can play immediately.
+//       Tracker rows are read for their infohash only; a provider that already
+//       holds that exact file adds a READY row. Tracker/qBit rows themselves
+//       play straight from qBit — no debrid copy, no .torrent sent to a provider.
 //   - Debrid NOT linked:
 //       Existing qBit stream list passes through untouched (v1.2 behavior).
 //       Cache hits still prepend if a cache source is configured.
@@ -131,27 +128,6 @@ function buildDebridPlaybackUrl(playbackBaseUrl, providers, payload) {
   }
 }
 
-function decorateDebridDescription(description, providerLabel) {
-  const label = String(providerLabel || '').trim().toUpperCase()
-  const text = String(description || '').trim()
-  const prefix = label ? `${label} DEBRID` : 'DEBRID'
-  if (!text) return prefix
-  if (new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text)) return text
-  return `${prefix}\n${text}`
-}
-
-// COPY: owner-approved "will download" status for uncached debrid downloader rows.
-// Keeps the existing "⬇ PM · " provider prefix (smoke-asserted) and inserts the
-// status so the user can tell, before clicking, that the row triggers a download.
-function markDebridWillDownload(name) {
-  const text = String(name || '')
-  if (/·\s*will download\b/i.test(text)) return text
-  const m = text.match(/^(⬇\s+[A-Za-z.]+)\s+·\s+(.*)$/)
-  if (m) return `${m[1]} · will download · ${m[2]}`
-  if (/^⬇/.test(text)) return `${text} · will download`
-  return text
-}
-
 function isSportsContext(ctx = {}) {
   const type = String(ctx.type || '').trim().toLowerCase()
   const id = String(ctx.id || '').trim().toLowerCase()
@@ -204,11 +180,6 @@ function shouldKeepSportsStream(stream = {}) {
 
 function filterSportsStreams(streams = []) {
   return (Array.isArray(streams) ? streams : []).filter(shouldKeepSportsStream)
-}
-
-function allowUncachedSportsDebridHandoff(config = {}) {
-  if (config?.debrid?.allowUncachedSportsHandoff === true) return true
-  return /^(1|true|yes|on)$/i.test(String(process.env.PVTKRRX_DEBRID_UNCACHED_SPORTS_HANDOFF || '').trim())
 }
 
 function pickReadyStreamName(hit) {
@@ -362,7 +333,6 @@ async function applyV13Routing(result, ctx = {}) {
   const hasDebrid = enabledDebrid.length > 0
   const existing = Array.isArray(result.streams) ? result.streams : []
   const sportsContext = isSportsContext(ctx)
-  const sportsUncachedDebridHandoffAllowed = !sportsContext || allowUncachedSportsDebridHandoff(config)
 
   // Backward compat: install has NOT opted into v1.3 (no debrid + no cache search
   // configured). Pass through with v1.2 behavior — no routing changes at all.
@@ -379,56 +349,22 @@ async function applyV13Routing(result, ctx = {}) {
   const providersForDebrid = enabledDebrid.map(p => ({ type: p.type, apiKey: p.apiKey }))
   const debridMetas = []
 
-  // Build debrid variants from existing streams (where we can derive a hash/magnet).
-  const debridStreams = []
-  const debridFileStreams = []
-  const debridPlaybackHashByStream = new Map()
-  const cachedHashes = new Set()
+  // Owner ruling 2026-12-08: a film from a tracker plays straight from the user's
+  // own download — it is never routed through a debrid service. The old "⬇ RD/PM"
+  // copies of tracker rows tried every provider first (~20s of RD 451 refusals and
+  // PM failures per press before falling back to qBit) and uploaded the private
+  // .torrent, passkey included, to a third party. Tracker rows are only read here
+  // for their infohash, so the cache check below can still offer a debrid
+  // "⚡ READY" row when the provider ALREADY holds that exact file (hash only).
   if (hasDebrid) {
     for (const stream of existing) {
       // A Google Drive library row is not a torrent. Its /file/ token carries a
       // synthetic SHA1 of the file path (driveLibrary.driveFileHash) only so the
-      // built-in /file route has a hash to accept; treating it as an infohash
-      // adds a debrid row for a torrent that does not exist and sends that fake
-      // hash to the cache providers.
+      // built-in /file route has a hash to accept; sending it to the cache
+      // providers would look up a torrent that does not exist.
       if (isDriveLibraryStream(stream)) continue
       const meta = tryExtractDebridMetaFromStreamUrl(stream?.url, playbackBaseUrl, configToken)
-      if (!meta) continue
-      debridMetas.push(meta)
-      if (sportsContext && meta.sourceKind === 'file') {
-        continue
-      }
-      if (sportsContext && meta.sourceKind === 'playback' && !sportsUncachedDebridHandoffAllowed) {
-        continue
-      }
-      const torrentSource = meta.link || (meta.hash ? buildMagnetFromHash(meta.hash, meta.name) : null)
-      if (!torrentSource) continue
-      const debridUrl = buildDebridPlaybackUrl(playbackBaseUrl, providersForDebrid, {
-        src: torrentSource,
-        name: stream.title || meta.name || stream.name || '',
-        protocol: DEBRID_PROTOCOL_TORRENT,
-        configToken,
-        qbitFallbackToken: meta.sourceKind === 'playback' ? meta.playbackToken : ''
-      })
-      if (!debridUrl) continue
-      // COPY DRAFT — pending docs/copy.md approval. Brief §3 stream-prefix lock.
-      const providerLabel = enabledDebrid[0]?.type === 'rd'
-        ? 'RD'
-        : enabledDebrid[0]?.type === 'ad'
-          ? 'AD'
-          : 'PM'
-      const routedStream = {
-        ...stream,
-        name: `⬇ ${providerLabel} · ${(stream.name || '').replace(/^[⚡⬇] [A-Za-z.]+ · /, '')}`,
-        description: decorateDebridDescription(stream.description, providerLabel),
-        url: debridUrl
-      }
-      if (meta.sourceKind === 'file') {
-        debridFileStreams.push(routedStream)
-      } else {
-        debridStreams.push(routedStream)
-        if (meta.hash) debridPlaybackHashByStream.set(routedStream, String(meta.hash).toLowerCase())
-      }
+      if (meta) debridMetas.push(meta)
     }
   }
 
@@ -469,13 +405,8 @@ async function applyV13Routing(result, ctx = {}) {
       ).then(built => ({ hash, built }))
     ))
     let hashPassProducedHits = false
-    for (const { hash, built } of builtByHash) {
-      // A cache hit means the provider already holds this exact hash -> instant,
-      // so its debrid downloader row must NOT be marked "will download".
-      if (built.length > 0) {
-        cachedHashes.add(hash)
-        hashPassProducedHits = true
-      }
+    for (const { built } of builtByHash) {
+      if (built.length > 0) hashPassProducedHits = true
       cacheStreams.push(...built)
     }
     // The title search is only a fallback for sources that resolve by name (put.io).
@@ -491,23 +422,10 @@ async function applyV13Routing(result, ctx = {}) {
     }
   }
 
-  // Honest labels: a debrid downloader row whose hash is NOT a confirmed cache
-  // hit will start a server-side download on click, so mark it "will download".
-  // (RD/AD have no reliable cache check, so their rows fall through to this too —
-  // which is correct, since for them everything is a fresh download.) Cached items
-  // already surface a separate "⚡ READY" row, so their downloader row stays plain.
-  for (const routedStream of debridStreams) {
-    const hash = debridPlaybackHashByStream.get(routedStream)
-    if (hash && !cachedHashes.has(hash)) {
-      routedStream.name = markDebridWillDownload(routedStream.name)
-    }
-  }
-
   // qBit remains available for every content type (movies, TV, sports). By default
-  // (preferDebridOverSeedbox !== false) debrid/cache groups lead and qBit/seedbox
-  // follows. When the user explicitly turns the preference off, the same GROUPS are
-  // re-ordered so base/seedbox streams come first — no stream is ever dropped (debrid
-  // is additive; qBit always stays in the list).
+  // (preferDebridOverSeedbox !== false) the debrid READY group leads and qBit/seedbox
+  // follows. When the user explicitly turns the preference off, base/seedbox streams
+  // come first — no stream is ever dropped (qBit always stays in the list).
   //
   // Owner ruling 2026-08-15: content that is ALREADY DOWNLOADED and playable the
   // moment it is clicked outranks everything, debrid preference included. A family
@@ -520,8 +438,8 @@ async function applyV13Routing(result, ctx = {}) {
   const preferDebrid = debridConfig.preferDebridOverSeedbox !== false
   const finalStreams = hasDebrid
     ? (preferDebrid
-      ? [...readyBaseStreams, ...cacheStreams, ...debridStreams, ...debridFileStreams, ...restBaseStreams]
-      : [...baseStreams, ...cacheStreams, ...debridStreams, ...debridFileStreams])
+      ? [...readyBaseStreams, ...cacheStreams, ...restBaseStreams]
+      : [...baseStreams, ...cacheStreams])
     : [...readyBaseStreams, ...cacheStreams, ...restBaseStreams]
 
   // Dedupe by URL to prevent the same /playback/debrid token from appearing twice.
