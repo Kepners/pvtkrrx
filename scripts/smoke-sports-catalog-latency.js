@@ -75,7 +75,7 @@ async function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-async function measureCatalog({ catalogId, sportHint, browseItems, seedResults, budgetMs }) {
+async function measureCatalog({ catalogId, sportHint, browseItems, seedResults, budgetMs, configTag = '' }) {
   const callLog = []
   const parallelCallTimestamps = []
   let maxInFlight = 0
@@ -97,7 +97,7 @@ async function measureCatalog({ catalogId, sportHint, browseItems, seedResults, 
   }
 
   const started = Date.now()
-  const result = await handleCatalog(makeConfig(catalogId), 'sports', catalogId, '', {
+  const result = await handleCatalog(makeConfig(configTag || catalogId), 'sports', catalogId, '', {
     baseUrl: 'http://127.0.0.1:7000'
   })
   const elapsed = Date.now() - started
@@ -184,6 +184,47 @@ async function run() {
   assert.ok(
     mmaResult.maxInFlight >= 2,
     `mma should fan seed queries out in parallel (got max=${mmaResult.maxInFlight})`
+  )
+
+  // Case 4 (8 Dec 2026): a sport row whose browse already paints a first
+  // screen (>= 12 events) but is far short of the row size used to stop there
+  // — Basketball showed ~20 events while "NBA" alone found 84. The league
+  // searches must now run in the BACKGROUND: the first open stays as fast as
+  // before, and the next open includes the league results.
+  const partialBrowse = footballBrowse.slice(0, 20)
+  const leagueSeeds = new Map(
+    ['Premier League', 'FA Cup', 'MLS', 'Champions League', 'La Liga', 'Serie A'].map((term, t) => [
+      term,
+      Array.from({ length: 4 }, (_, i) =>
+        trackerItem(
+          `EPL Club${t}${i}A vs Club${t}${i}B ${String((i % 27) + 1).padStart(2, '0')}/03/2026 Sky Sports 1080p 50fps`,
+          { sportHint: 'football', pubDate: `2026-03-${String((i % 27) + 1).padStart(2, '0')}T12:00:00.000Z` }
+        )
+      )
+    ])
+  )
+  const firstOpen = await measureCatalog({
+    catalogId: 'pvtkrrx-sports-football',
+    sportHint: 'football',
+    browseItems: partialBrowse,
+    seedResults: leagueSeeds,
+    budgetMs: FOOTBALL_CATALOG_BUDGET_MS,
+    configTag: 'partial-football-row'
+  })
+  // Background refresh: 6 terms at concurrency 2 = 3 rounds of one call each.
+  await delay(PROWLARR_CALL_DELAY_MS * 3 + 800)
+  const secondOpen = await measureCatalog({
+    catalogId: 'pvtkrrx-sports-football',
+    sportHint: 'football',
+    browseItems: partialBrowse,
+    seedResults: leagueSeeds,
+    budgetMs: FOOTBALL_CATALOG_BUDGET_MS,
+    configTag: 'partial-football-row'
+  })
+  console.log(`  partial football row: first open ${firstOpen.metas} metas in ${firstOpen.elapsed}ms, next open ${secondOpen.metas} metas in ${secondOpen.elapsed}ms`)
+  assert.ok(
+    secondOpen.metas > firstOpen.metas,
+    `league searches must fill a partial sport row on the next open (first=${firstOpen.metas}, next=${secondOpen.metas})`
   )
 
   console.log('Smoke sports catalog latency passed')

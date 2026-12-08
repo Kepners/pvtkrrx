@@ -65,6 +65,17 @@ const SPORTS_SEED_QUERY_TIMEOUT_MS = Math.max(
 // already produced enough items to paint a usable first screen. Do not wait
 // for a near-full page before returning to tablet/home-device clients.
 const SPORTS_SEED_ENRICH_THRESHOLD = Math.max(1, parseInt(process.env.PVTKRRX_SPORTS_SEED_ENRICH_THRESHOLD || '12', 10))
+// A sport row with a usable first screen (>= the threshold above) but fewer
+// events than the row can show still gets its league searches (NBA, Premier
+// League, ...) — just never awaited. Whatever those searches already returned
+// is merged in straight away; missing or expired ones refresh in the
+// background, and their results are kept this long, so the row fills up over
+// the next opens without adding wait time or repeat tracker searches.
+// (8 Dec 2026: Basketball showed ~20 events while "NBA" alone found 84.)
+const SPORTS_SEED_BACKGROUND_TTL_MS = Math.max(
+  60000,
+  parseInt(process.env.PVTKRRX_SPORTS_SEED_BACKGROUND_TTL_MS || '900000', 10)
+)
 const SPORTS_CATALOG_CACHE_MAX_AGE = Math.max(
   120,
   parseInt(
@@ -321,6 +332,7 @@ async function getCinemetaCached(type, imdbId) {
 }
 
 const { settleWithTimeout } = require('../utils/timeout')
+const { redactSensitiveText } = require('../utils/logRedaction')
 
 function cacheKeyForProwlarrSearch(config, query, cats, type = 'search', options = {}) {
   const apiKey = String(config?.jackettApiKey || '').trim()
@@ -369,9 +381,10 @@ async function cachedProwlarrSearch(config, client, query, cats, type = 'search'
   ).then((result) => {
     const value = Array.isArray(result?.value) ? result.value : fallback
     if (!result?.timedOut && !result?.error) {
+      const ttlMs = Number(options?.cacheTtlMs) > 0 ? Number(options.cacheTtlMs) : PROWLARR_SEARCH_CACHE_TTL_MS
       prowlarrSearchCache.set(key, {
         value,
-        expiresAt: Date.now() + PROWLARR_SEARCH_CACHE_TTL_MS
+        expiresAt: Date.now() + ttlMs
       })
       trimProwlarrSearchCache()
     }
@@ -382,6 +395,14 @@ async function cachedProwlarrSearch(config, client, query, cats, type = 'search'
 
   prowlarrSearchInFlight.set(key, pending)
   return pending
+}
+
+// Cache-only read: the last good result for this search (even if expired) and
+// whether it is still fresh. Never calls Prowlarr.
+function peekProwlarrSearchCache(config, query, cats, type = 'search', options = {}) {
+  const cached = prowlarrSearchCache.get(cacheKeyForProwlarrSearch(config, query, cats, type, options))
+  if (!cached) return { value: null, fresh: false }
+  return { value: Array.isArray(cached.value) ? cached.value : null, fresh: cached.expiresAt > Date.now() }
 }
 
 function mergeUniqueProwlarrItems(...batches) {
@@ -427,10 +448,59 @@ async function searchSportsCatalogSeedItems(config, torznab, query) {
     'search',
     {
       useCategories: true,
-      timeoutMs: SPORTS_SEED_QUERY_TIMEOUT_MS
+      timeoutMs: SPORTS_SEED_QUERY_TIMEOUT_MS,
+      cacheTtlMs: SPORTS_SEED_BACKGROUND_TTL_MS
     }
   )
   return filterUnsafeSportsCatalogItems(items, 'sports catalog seed search')
+}
+
+// One shared queue for ALL sport rows: Stremio opens ~17 sport rows at once,
+// so per-row background fan-out would burst dozens of tracker searches. At most
+// SPORTS_SEED_CONCURRENCY run at a time across every row, each term is queued
+// once, and the queue is capped so a slow Prowlarr cannot grow it forever.
+const backgroundSeedQueue = []
+const backgroundSeedQueued = new Set()
+let backgroundSeedActive = 0
+const BACKGROUND_SEED_QUEUE_MAX = 200
+
+function queueBackgroundSportsSeedRefresh(config, torznab, term) {
+  const key = cacheKeyForProwlarrSearch(config, term, SPORT_CATS, 'search', { useCategories: true })
+  if (backgroundSeedQueued.has(key) || backgroundSeedQueue.length >= BACKGROUND_SEED_QUEUE_MAX) return
+  backgroundSeedQueued.add(key)
+  backgroundSeedQueue.push({ key, run: () => searchSportsCatalogSeedItems(config, torznab, term) })
+  drainBackgroundSeedQueue()
+}
+
+function drainBackgroundSeedQueue() {
+  while (backgroundSeedActive < SPORTS_SEED_CONCURRENCY && backgroundSeedQueue.length > 0) {
+    const job = backgroundSeedQueue.shift()
+    backgroundSeedActive += 1
+    Promise.resolve()
+      .then(job.run)
+      .catch((err) => console.warn(`[sports-catalog] background seed refresh failed: ${redactSensitiveText(err?.message || String(err))}`))
+      .finally(() => {
+        backgroundSeedActive -= 1
+        backgroundSeedQueued.delete(job.key)
+        drainBackgroundSeedQueue()
+      })
+  }
+}
+
+// Non-blocking seed enrichment for a row that already has a first screen:
+// returns the seed results already held in the cache right now, and starts a
+// background refresh (deduped by the in-flight map) for any term that is
+// missing or expired. Never awaits Prowlarr.
+function collectCachedSportsSeedItemsAndRefresh(config, torznab, terms) {
+  const cachedBatches = []
+  const toRefresh = []
+  for (const term of terms) {
+    const peek = peekProwlarrSearchCache(config, term, SPORT_CATS, 'search', { useCategories: true })
+    if (peek.value) cachedBatches.push(filterUnsafeSportsCatalogItems(peek.value, 'sports catalog seed cache'))
+    if (!peek.fresh) toRefresh.push(term)
+  }
+  for (const term of toRefresh) queueBackgroundSportsSeedRefresh(config, torznab, term)
+  return cachedBatches
 }
 
 async function mapLimit(items, limit, mapper) {
@@ -1224,12 +1294,15 @@ async function sportsCatalog(config, extra, options = {}, catalogType = 'movie',
   // when browse is dominated by another sport. Skip this pass when browse
   // already produced enough relevant matches for that sport: a raw browse
   // batch can be large while still being dominated by another sport family.
-  if (!query && catalogSportHint && filtered.length < SPORTS_SEED_ENRICH_THRESHOLD) {
-    const seedBatches = await mapLimit(
-      getSportsSearchSeedTerms(catalogSportHint),
-      SPORTS_SEED_CONCURRENCY,
-      (term) => searchSportsCatalogSeedItems(config, torznab, term)
-    )
+  if (!query && catalogSportHint && filtered.length < limit) {
+    const seedTerms = getSportsSearchSeedTerms(catalogSportHint)
+    const seedBatches = filtered.length < SPORTS_SEED_ENRICH_THRESHOLD
+      ? await mapLimit(
+        seedTerms,
+        SPORTS_SEED_CONCURRENCY,
+        (term) => searchSportsCatalogSeedItems(config, torznab, term)
+      )
+      : collectCachedSportsSeedItemsAndRefresh(config, torznab, seedTerms)
     items = mergeUniqueProwlarrItems(items, ...seedBatches)
     normalizedItems = normalizeSportsCatalogItems(items)
     ;({
