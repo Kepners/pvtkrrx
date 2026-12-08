@@ -279,7 +279,9 @@ function assertRuntimeTeamPoster(fixture) {
   )
   assert.deepEqual(
     artwork.slots.find((slot) => slot.role === 'away'),
-    { role: 'away', size: 186, left: 369, top: 500 },
+    // top 500 -> 425 (2026-12-08): the old away slot ran down over the AWAY
+    // label and the away team name once a real badge was composited.
+    { role: 'away', size: 186, left: 369, top: 425 },
     `${fixture.slug} away composite slot coordinates`
   )
   return {

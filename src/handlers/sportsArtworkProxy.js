@@ -51,7 +51,7 @@ const VARIANT_DIMENSIONS = {
 }
 
 const ALLOWED_VARIANTS = new Set(Object.keys(VARIANT_DIMENSIONS))
-const LOCAL_ARTWORK_RENDER_VERSION = '20260525-efl-championship-dynamic-v33'
+const LOCAL_ARTWORK_RENDER_VERSION = '20261208-real-badges-local-v34'
 
 const UPSTREAM_TIMEOUT_MS = Math.max(
   1500,
@@ -1873,6 +1873,39 @@ const DIRECT_TEAM_LOGO_OVERRIDES = Object.freeze([
     ['cricket', '', 'New Zealand', ['new zealand', 'blackcaps', 'black caps'], 'https://upload.wikimedia.org/wikipedia/en/1/19/Logo_of_cricket_New_zealand_Team.png'],
     ['cricket', '', 'West Indies', ['west indies', 'windies'], 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/1b/Cricket_West_Indies_Logo_2017.svg/960px-Cricket_West_Indies_Logo_2017.svg.png'],
     ['cricket', '', 'Afghanistan', ['afghanistan'], 'https://upload.wikimedia.org/wikipedia/commons/1/1f/Afghanistan_cricket_board_logo.jpg'],
+    // === BASKETBALL - NBA (ESPN badges, all 30 curl-verified 2026-12-08: HTTP 200 image/png) ===
+    // Before this, NBA teams had search aliases only, so a badge needed a SportsMeta
+    // EVENT-catalog hit; with the catalog near-empty every NBA poster fell back to glyphs.
+    ['basketball', 'NBA', 'Atlanta Hawks', ['hawks'], 'https://a.espncdn.com/i/teamlogos/nba/500/atl.png'],
+    ['basketball', 'NBA', 'Boston Celtics', ['celtics'], 'https://a.espncdn.com/i/teamlogos/nba/500/bos.png'],
+    ['basketball', 'NBA', 'Brooklyn Nets', ['nets'], 'https://a.espncdn.com/i/teamlogos/nba/500/bkn.png'],
+    ['basketball', 'NBA', 'Charlotte Hornets', ['hornets'], 'https://a.espncdn.com/i/teamlogos/nba/500/cha.png'],
+    ['basketball', 'NBA', 'Chicago Bulls', ['bulls'], 'https://a.espncdn.com/i/teamlogos/nba/500/chi.png'],
+    ['basketball', 'NBA', 'Cleveland Cavaliers', ['cavaliers', 'cavs'], 'https://a.espncdn.com/i/teamlogos/nba/500/cle.png'],
+    ['basketball', 'NBA', 'Dallas Mavericks', ['mavericks', 'mavs'], 'https://a.espncdn.com/i/teamlogos/nba/500/dal.png'],
+    ['basketball', 'NBA', 'Denver Nuggets', ['nuggets'], 'https://a.espncdn.com/i/teamlogos/nba/500/den.png'],
+    ['basketball', 'NBA', 'Detroit Pistons', ['pistons'], 'https://a.espncdn.com/i/teamlogos/nba/500/det.png'],
+    ['basketball', 'NBA', 'Golden State Warriors', ['warriors'], 'https://a.espncdn.com/i/teamlogos/nba/500/gs.png'],
+    ['basketball', 'NBA', 'Houston Rockets', ['rockets'], 'https://a.espncdn.com/i/teamlogos/nba/500/hou.png'],
+    ['basketball', 'NBA', 'Indiana Pacers', ['pacers'], 'https://a.espncdn.com/i/teamlogos/nba/500/ind.png'],
+    ['basketball', 'NBA', 'Los Angeles Clippers', ['clippers', 'la clippers'], 'https://a.espncdn.com/i/teamlogos/nba/500/lac.png'],
+    ['basketball', 'NBA', 'Los Angeles Lakers', ['lakers', 'la lakers'], 'https://a.espncdn.com/i/teamlogos/nba/500/lal.png'],
+    ['basketball', 'NBA', 'Memphis Grizzlies', ['grizzlies'], 'https://a.espncdn.com/i/teamlogos/nba/500/mem.png'],
+    ['basketball', 'NBA', 'Miami Heat', ['heat'], 'https://a.espncdn.com/i/teamlogos/nba/500/mia.png'],
+    ['basketball', 'NBA', 'Milwaukee Bucks', ['bucks'], 'https://a.espncdn.com/i/teamlogos/nba/500/mil.png'],
+    ['basketball', 'NBA', 'Minnesota Timberwolves', ['timberwolves', 'wolves'], 'https://a.espncdn.com/i/teamlogos/nba/500/min.png'],
+    ['basketball', 'NBA', 'New Orleans Pelicans', ['pelicans'], 'https://a.espncdn.com/i/teamlogos/nba/500/no.png'],
+    ['basketball', 'NBA', 'New York Knicks', ['knicks'], 'https://a.espncdn.com/i/teamlogos/nba/500/ny.png'],
+    ['basketball', 'NBA', 'Oklahoma City Thunder', ['thunder', 'okc'], 'https://a.espncdn.com/i/teamlogos/nba/500/okc.png'],
+    ['basketball', 'NBA', 'Orlando Magic', ['magic'], 'https://a.espncdn.com/i/teamlogos/nba/500/orl.png'],
+    ['basketball', 'NBA', 'Philadelphia 76ers', ['76ers', 'sixers'], 'https://a.espncdn.com/i/teamlogos/nba/500/phi.png'],
+    ['basketball', 'NBA', 'Phoenix Suns', ['suns'], 'https://a.espncdn.com/i/teamlogos/nba/500/phx.png'],
+    ['basketball', 'NBA', 'Portland Trail Blazers', ['trail blazers', 'blazers'], 'https://a.espncdn.com/i/teamlogos/nba/500/por.png'],
+    ['basketball', 'NBA', 'Sacramento Kings', ['kings'], 'https://a.espncdn.com/i/teamlogos/nba/500/sac.png'],
+    ['basketball', 'NBA', 'San Antonio Spurs', ['spurs'], 'https://a.espncdn.com/i/teamlogos/nba/500/sa.png'],
+    ['basketball', 'NBA', 'Toronto Raptors', ['raptors'], 'https://a.espncdn.com/i/teamlogos/nba/500/tor.png'],
+    ['basketball', 'NBA', 'Utah Jazz', ['jazz'], 'https://a.espncdn.com/i/teamlogos/nba/500/utah.png'],
+    ['basketball', 'NBA', 'Washington Wizards', ['wizards'], 'https://a.espncdn.com/i/teamlogos/nba/500/wsh.png'],
     ['hockey', 'NHL', 'Anaheim Ducks', ['ducks', 'ana'], 'https://a.espncdn.com/i/teamlogos/nhl/500/ana.png'],
     ['hockey', 'NHL', 'Boston Bruins', ['bruins', 'bos'], 'https://a.espncdn.com/i/teamlogos/nhl/500/bos.png'],
     ['hockey', 'NHL', 'Buffalo Sabres', ['sabres', 'buf'], 'https://a.espncdn.com/i/teamlogos/nhl/500/buf.png'],
@@ -3430,6 +3463,23 @@ async function loadRaster(cacheKey, upstreamUrl, variant, fallbackInput = {}, te
               upstreamContentType: contentType
             }
           }
+        }
+        // A SportsMeta raster that SportsMeta itself generated (header
+        // x-sportsmeta-generated-asset: true, e.g. /asset/default/poster/...)
+        // is a glyph poster built WITHOUT team badges. Passing it straight
+        // through meant PVTKRRX never looked up the badges it already ships,
+        // so Arsenal v Chelsea got pitch glyphs. Render locally instead; the
+        // local renderer still falls back to glyphs when a badge is truly missing.
+        if (generatedAsset && !upstreamLooksReal && shouldRenderLocalFallbackForSvg(variant)) {
+          return renderLayoutFallback({
+            variant,
+            fallbackInput,
+            teamPosterContext,
+            template,
+            status,
+            contentType,
+            reason: `sportsmeta_generated_${variant}_raster_replaced`
+          })
         }
         const dimensions = await readRasterDimensions(buffer)
         if (!isExpectedRasterLayout(variant, dimensions) && shouldRenderLocalFallbackForSvg(variant)) {

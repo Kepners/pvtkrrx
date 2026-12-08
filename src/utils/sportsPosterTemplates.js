@@ -283,10 +283,15 @@ function estimatedTextWidth(value = '', fontSize = 16) {
   return normalizeSpace(value).length * fontSize * 0.58
 }
 
-function fitTextAttributes(value = '', maxWidth = 120, baseSize = 16, minSize = 10) {
+function fittedFontSize(value = '', maxWidth = 120, baseSize = 16, minSize = 10) {
   const clean = normalizeSpace(value)
   const rawSize = clean ? Math.floor((maxWidth / Math.max(clean.length * 0.58, 1))) : baseSize
-  const fontSize = Math.max(minSize, Math.min(baseSize, rawSize))
+  return Math.max(minSize, Math.min(baseSize, rawSize))
+}
+
+function fitTextAttributes(value = '', maxWidth = 120, baseSize = 16, minSize = 10) {
+  const clean = normalizeSpace(value)
+  const fontSize = fittedFontSize(clean, maxWidth, baseSize, minSize)
   const attrs = [`font-size="${fontSize}"`]
   if (estimatedTextWidth(clean, fontSize) > maxWidth) {
     attrs.push(`textLength="${Math.round(maxWidth)}"`)
@@ -2041,7 +2046,14 @@ function renderTicketStub(event = {}, variant = 'poster', theme = {}, mode = '')
   const e = escapeXml
   const perfRow = (y) => Array.from({ length: 25 }, (_, i) => 8 + i * 16).filter((x) => x < SOURCE_W).map((x) => `<circle cx="${x}" cy="${y}" r="3.5" fill="#E6DEC9" stroke="rgba(60,40,15,0.35)"/>`).join('')
   const homeVisual = { x: 92, y: 185, size: 124 }
-  const awayVisual = { x: 308, y: 395, size: 124 }
+  // Away badge sits at y=345 (was 395): at 395 its 124px slot ran down to
+  // y=457 and the composited real badge covered the AWAY label (446) and the
+  // top of the away team name (468). Keep the home-high / away-low stagger,
+  // but give the away name its own band below the badge.
+  const awayVisual = { x: 308, y: 345, size: 124 }
+  const awayRuleY = awayVisual.y + awayVisual.size / 2 + 13
+  const awayLabelY = awayRuleY + 14
+  const awayNameY = awayRuleY + 36
   const leagueLogoSlot = { x: 24, y: 25, size: 54 }
   const homeInitialSize = m.home.initials.length > 2 ? 25 : 30
   const awayInitialSize = m.away.initials.length > 2 ? 25 : 30
@@ -2052,6 +2064,23 @@ function renderTicketStub(event = {}, variant = 'poster', theme = {}, mode = '')
   const sportLabelAttrs = fitTextAttributes(m.sport.toUpperCase(), 112, 6, 5)
   const soloTitle = normalizeSpace(m.eventTitle || m.event_short || m.league || m.sport)
   const soloTitleAttrs = fitTextAttributes(soloTitle, SOURCE_W - 44, 28, 18)
+  // Long league names ("English Premier League") used to run at a fixed 13px
+  // with 3px tracking straight through the flanking rules. Fit them to a
+  // bounded band and pull the rules in to match the fitted width.
+  const soloLeagueText = normalizeSpace(m.league || m.sport || '').toUpperCase()
+  const soloLeagueMaxWidth = 240
+  // Letter-spacing (1px/char) is added on top of the glyph estimate, so the
+  // glyph budget is the band minus the tracking.
+  const soloLeagueGlyphWidth = Math.max(60, soloLeagueMaxWidth - soloLeagueText.length)
+  const soloLeagueFontSize = fittedFontSize(soloLeagueText, soloLeagueGlyphWidth, 13, 9)
+  const soloLeagueAttrs = fitTextAttributes(soloLeagueText, soloLeagueGlyphWidth, 13, 9)
+  const soloLeagueWidth = Math.min(soloLeagueGlyphWidth, estimatedTextWidth(soloLeagueText, soloLeagueFontSize)) + soloLeagueText.length
+  const soloLeagueRuleInnerX = Math.max(28, Math.round(SOURCE_W / 2 - soloLeagueWidth / 2 - 10))
+  // Masthead detail line sits between the league-logo frame (x<=86) and the
+  // mirrored right margin, so a long detail shrinks instead of running under
+  // the league logo.
+  const mastheadRoundText = m.round ? `- ${normalizeSpace(m.round).toUpperCase()} -` : ''
+  const mastheadRoundAttrs = fitTextAttributes(mastheadRoundText, Math.max(60, SOURCE_W - 2 * 96 - mastheadRoundText.length * 1.5), 10, 7)
   const vsBox = { x: SOURCE_W / 2 - 35, y: SOURCE_H / 2 - 35, size: 70 }
   const layoutRole = m.isTeamMatchup ? 'team-vs-team-layout' : 'head-to-head-layout'
   const homeVisualRole = m.isTeamMatchup ? 'home-team-visual' : 'left-competitor-visual'
@@ -2106,19 +2135,19 @@ function renderTicketStub(event = {}, variant = 'poster', theme = {}, mode = '')
       <text data-role="${initialsRole}" ${m.isTeamMatchup ? 'data-team-side="away"' : 'data-competitor-side="right"'} class="bebas" x="0" y="${Math.round(awayInitialSize * 0.34)}" text-anchor="middle" font-size="${awayInitialSize}" fill="${m.away.accent}" letter-spacing="0">${e(m.away.initials)}</text>
     </g>
     <line x1="24" y1="270" x2="156" y2="270" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
-    <line x1="${SOURCE_W - 156}" y1="430" x2="${SOURCE_W - 24}" y2="430" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
+    <line x1="${SOURCE_W - 156}" y1="${awayRuleY}" x2="${SOURCE_W - 24}" y2="${awayRuleY}" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
     <text class="mono" x="28" y="286" font-size="8" fill="#5a3a1f" letter-spacing="1.6">${e(m.leftLabel)}</text>
     <text data-role="${homeNameRole}"${m.isTeamMatchup ? ` data-team-side="home" data-team-name="${e(m.home.name)}"` : ''} class="bebas" x="28" y="308" ${homeNameAttrs} fill="#1a1410" letter-spacing="0">${e(m.home.name)}</text>
-    <text class="mono" x="${SOURCE_W - 28}" y="446" text-anchor="end" font-size="8" fill="#5a3a1f" letter-spacing="1.6">${e(m.rightLabel)}</text>
-    <text data-role="${awayNameRole}"${m.isTeamMatchup ? ` data-team-side="away" data-team-name="${e(m.away.name)}"` : ''} class="bebas" x="${SOURCE_W - 28}" y="468" text-anchor="end" ${awayNameAttrs} fill="#1a1410" letter-spacing="0">${e(m.away.name)}</text>
+    <text class="mono" x="${SOURCE_W - 28}" y="${awayLabelY}" text-anchor="end" font-size="8" fill="#5a3a1f" letter-spacing="1.6">${e(m.rightLabel)}</text>
+    <text data-role="${awayNameRole}"${m.isTeamMatchup ? ` data-team-side="away" data-team-name="${e(m.away.name)}"` : ''} class="bebas" x="${SOURCE_W - 28}" y="${awayNameY}" text-anchor="end" ${awayNameAttrs} fill="#1a1410" letter-spacing="0">${e(m.away.name)}</text>
   </g>`
     : `<g data-role="solo-league-logo-slot" data-box-x="${soloCentralLeagueSlot.x}" data-box-y="${soloCentralLeagueSlot.y}" data-box-width="${soloCentralLeagueSlot.size}" data-box-height="${soloCentralLeagueSlot.size}">
     <rect x="${soloCentralLeagueSlot.x}" y="${soloCentralLeagueSlot.y}" width="${soloCentralLeagueSlot.size}" height="${soloCentralLeagueSlot.size}" rx="14" fill="#101521" stroke="#9b6f2f" stroke-width="2.4"/>
     <rect x="${soloCentralLeagueSlot.x + 6}" y="${soloCentralLeagueSlot.y + 6}" width="${soloCentralLeagueSlot.size - 12}" height="${soloCentralLeagueSlot.size - 12}" rx="10" fill="none" stroke="rgba(255,245,208,0.16)" stroke-width="0.8"/>
   </g>
-  <line x1="20" y1="416" x2="160" y2="416" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
-  <line x1="${SOURCE_W - 160}" y1="416" x2="${SOURCE_W - 20}" y2="416" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
-  <text class="bebas" x="${SOURCE_W / 2}" y="422" text-anchor="middle" font-size="13" fill="#5a3a1f" letter-spacing="3">${e((m.league || m.sport || '').toUpperCase()) || ''}</text>
+  <line x1="20" y1="416" x2="${soloLeagueRuleInnerX}" y2="416" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
+  <line x1="${SOURCE_W - soloLeagueRuleInnerX}" y1="416" x2="${SOURCE_W - 20}" y2="416" stroke="#5a3a1f" stroke-width="0.6" stroke-dasharray="2 2"/>
+  <text class="bebas" data-role="ticket-stub-solo-league" x="${SOURCE_W / 2}" y="422" text-anchor="middle" ${soloLeagueAttrs} fill="#5a3a1f" letter-spacing="1">${e(soloLeagueText)}</text>
   <text class="bebas" data-role="ticket-stub-solo-title" x="${SOURCE_W / 2}" y="462" text-anchor="middle" ${soloTitleAttrs} fill="#1a1410" letter-spacing="1">${e(soloTitle)}</text>
   ${(m.session || m.round) ? `<text class="serif" x="${SOURCE_W / 2}" y="490" text-anchor="middle" font-style="italic" font-size="15" fill="#9b6f2f">${e(m.session || m.round)}</text>` : ''}`
   const inner = `<defs>
@@ -2135,7 +2164,7 @@ function renderTicketStub(event = {}, variant = 'poster', theme = {}, mode = '')
   <line x1="${SOURCE_W / 2}" y1="12" x2="${SOURCE_W / 2}" y2="88" stroke="rgba(0,0,0,0.45)" stroke-width="2"/>
   <text class="bebas" x="${SOURCE_W / 2}" y="22" text-anchor="middle" font-size="9" fill="rgba(255,235,180,0.9)" letter-spacing="3">OFFICIAL - ADMITTANCE</text>
   <g data-role="league-logo-frame" data-league-label="${e(leagueLabel)}" transform="translate(${leagueLogoSlot.x - 4} ${leagueLogoSlot.y - 4})"><rect x="0" y="0" width="${leagueLogoSlot.size + 8}" height="${leagueLogoSlot.size + 8}" rx="8" fill="rgba(255,245,208,0.1)" stroke="rgba(255,245,208,0.24)" stroke-width="1"/></g>
-  ${m.round ? `<text class="bebas" x="${SOURCE_W / 2}" y="78" text-anchor="middle" font-size="10" fill="rgba(255,245,220,0.85)" letter-spacing="2.5">- ${e(m.round.toUpperCase())} -</text>` : ''}
+  ${m.round ? `<text class="bebas" data-role="ticket-stub-masthead-detail" x="${SOURCE_W / 2}" y="78" text-anchor="middle" ${mastheadRoundAttrs} fill="rgba(255,245,220,0.85)" letter-spacing="1.5">${e(mastheadRoundText)}</text>` : ''}
   <line x1="0" y1="100" x2="${SOURCE_W}" y2="100" stroke="rgba(60,40,15,0.45)" stroke-dasharray="3 3"/>
   ${perfRow(108)}
   <line x1="0" y1="116" x2="${SOURCE_W}" y2="116" stroke="rgba(60,40,15,0.45)" stroke-dasharray="3 3"/>
